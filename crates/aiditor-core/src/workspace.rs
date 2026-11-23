@@ -63,6 +63,12 @@ impl Windows {
         }
     }
 
+    /// The current layout's windows with their ids, the selected one first.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (WindowId, &Window)> {
+        std::iter::once((self.selected, &self.window))
+            .chain(self.others.iter().map(|(&id, w)| (id, w)))
+    }
+
     /// Every window.
     pub(crate) fn windows_mut(&mut self) -> impl Iterator<Item = &mut Window> {
         std::iter::once(&mut self.window).chain(self.others.values_mut())
