@@ -275,6 +275,10 @@ impl Core {
     /// for a chunk of the kind streaming, at the end of the streamed block. A chunk's block is
     /// rendered as markdown by the next frame.
     fn output(&mut self, id: AgentId, text: &str, chunk: Chunk) {
+        if matches!(chunk, Chunk::Thought(_)) && self.settings.hide_thoughts {
+            // Still ends the stream, so messages around it don't join.
+            return self.end_stream(id);
+        }
         let now = self.now();
         let clock = self.clock();
         let Some((session, buffer)) = self.session_buffer(id) else {

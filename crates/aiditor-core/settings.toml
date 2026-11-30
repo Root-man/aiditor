@@ -33,6 +33,9 @@ paste_fold_lines = 20
 # Session tables wider than this many columns wrap their cells.
 table_width = 100
 
+# Agent thoughts aren't shown in session buffers; already shown ones stay on reload.
+hide_thoughts = false
+
 # The agents offered in every project; unset offers all of them. A project file's list replaces it.
 # enabled_agents = ["claude"]
 

@@ -5492,6 +5492,57 @@ fn thoughts_are_rows_of_the_group() {
     assert_eq!(visible(&mut h)[3], "  ▸ ✓   Read a.rs 0.0s");
 }
 
+fn hide_thoughts(h: &mut Harness) {
+    h.send(Msg::SettingsLoaded(Ok(Some("hide_thoughts = true".into()))));
+}
+
+#[test]
+fn hidden_thoughts_show_nothing_and_keep_messages_apart() {
+    let mut h = session();
+    hide_thoughts(&mut h);
+    h.keys("a RET");
+    thought(&mut h, "hmm");
+    chunk(&mut h, "Hi");
+    thought(&mut h, "hmm");
+    chunk(&mut h, "there");
+    assert_eq!(h.core.text(), "> a\n\nHi\n\nthere\n\nWorking for 0s\n\n> ");
+}
+
+#[test]
+fn hidden_thoughts_are_no_rows_of_the_group() {
+    let mut h = session();
+    hide_thoughts(&mut h);
+    h.keys("a RET");
+    tool(&mut h, read("a", "a.rs"));
+    thought(&mut h, "hmm");
+    tool(&mut h, read("b", "b.rs"));
+    on_line(&mut h, "▸    Read");
+    h.keys("TAB");
+    assert_eq!(
+        visible(&mut h)[1..4],
+        [
+            "▾    Read files",
+            "  ▸ ✓   Read a.rs 0.0s",
+            "  ▸ ✓   Read b.rs 0.0s",
+        ]
+    );
+    assert!(!h.core.text().contains("hmm"));
+}
+
+#[test]
+fn hiding_thoughts_keeps_those_shown() {
+    let mut h = session();
+    h.keys("a RET");
+    thought(&mut h, "shown");
+    hide_thoughts(&mut h);
+    thought(&mut h, "hidden");
+    chunk(&mut h, "So.");
+    assert_eq!(
+        h.core.text(),
+        "> a\n\nThought for 0s\nshown\n\nSo.\n\nWorking for 0s\n\n> "
+    );
+}
+
 #[test]
 fn a_thought_streaming_into_a_folded_group_stays_hidden() {
     let mut h = grouped();
@@ -5648,6 +5699,21 @@ fn replayed_calls_group_without_a_duration() {
         visible(&mut h)[2..5],
         ["  ▸ hmm", "  ▸ ✓   Read a.rs", "  ▸ ✓   Read b.rs"]
     );
+}
+
+#[test]
+fn replayed_thoughts_hide_too() {
+    let mut h = work();
+    h.keys("M-x agent-start RET claude RET");
+    ops(&mut h);
+    hide_thoughts(&mut h);
+    let loading = h.core.agents.get_mut(&AgentId(0)).unwrap();
+    loading.load = Some((Some("old".into()), loading.buffer));
+    let user = ContentChunk::new("old".into());
+    update(&mut h, 0, SessionUpdate::UserMessageChunk(user));
+    thought(&mut h, "hmm");
+    chunk(&mut h, "reply");
+    assert_eq!(h.core.text(), "> old\n\nreply\n\n> ");
 }
 
 #[test]

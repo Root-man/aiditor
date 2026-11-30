@@ -77,6 +77,8 @@ pub struct Settings {
     pub paste_fold_lines: usize,
     /// The widest a session draws a table, in chars; wider ones wrap their cells.
     pub table_width: usize,
+    /// Whether session buffers leave agent thoughts out.
+    pub hide_thoughts: bool,
     /// The file's `theme`: which of `themes` is drawn.
     #[serde(rename = "theme")]
     pub theme_name: String,
@@ -378,6 +380,7 @@ mod tests {
         assert_eq!(s.grep_workers.get(), 1);
         assert_eq!(s.paste_fold_lines, 20);
         assert_eq!(s.table_width, 100);
+        assert!(!s.hide_thoughts);
         let s = Settings::parse(Some("grep_workers = 8")).unwrap();
         assert_eq!(s.grep_workers.get(), 8);
         assert_eq!(
@@ -408,6 +411,17 @@ mod tests {
             let error = Settings::parse(Some(&format!("table_width = {value}"))).unwrap_err();
             assert!(error.contains("table_width"), "{error}");
         }
+    }
+
+    #[test]
+    fn hide_thoughts_is_a_bool() {
+        assert!(
+            Settings::parse(Some("hide_thoughts = true"))
+                .unwrap()
+                .hide_thoughts
+        );
+        let error = Settings::parse(Some("hide_thoughts = \"yes\"")).unwrap_err();
+        assert!(error.contains("hide_thoughts"), "{error}");
     }
 
     #[test]
