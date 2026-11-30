@@ -179,6 +179,7 @@ impl Core {
         let shell = self.terminals.get(&client.terminal).copied();
         if workspace == self.buffers.workspace {
             self.close_minibuffer();
+            self.reveal(first);
             let at = (self.windows.others.iter())
                 .find(|(_, w)| Some(w.buffer()) == shell)
                 .map(|(&id, _)| id);
@@ -190,10 +191,7 @@ impl Core {
         let Some(saved) = self.workspaces.iter_mut().find(|w| Some(w.id) == workspace) else {
             return;
         };
-        let windows = saved
-            .windows
-            .as_mut()
-            .expect("a workspace not current saves its windows");
+        let windows = saved.editing_view();
         let window = match windows
             .others
             .values_mut()
@@ -202,7 +200,6 @@ impl Core {
             Some(window) => window,
             None => &mut windows.window,
         };
-        // shortcut: a workspace left in the diff view shows the file in the view's window, not its restored layout; quit saved views once that bites.
         window.show(&mut self.buffers, first);
         let name = saved.name.clone();
         let file = self.buffers.get(first).expect("live").name.clone();
@@ -273,6 +270,11 @@ impl Core {
         let Some(next) = next.filter(|&b| self.buffers.get(b).is_some()) else {
             return;
         };
+        let windows = &self.windows;
+        let shown = std::iter::once(&windows.window).chain(windows.others.values());
+        if shown.into_iter().any(|w| w.buffer() == id) && self.leaves_view(next) {
+            self.suspend_view();
+        }
         if self.windows.window.buffer() == id {
             self.show_buffer(next);
         }
@@ -388,6 +390,7 @@ const NOT_WAITED: &str = "No client waits on this buffer";
 #[cfg(test)]
 mod tests {
     use crate::harness::{Harness, name};
+    use crate::view::ViewKind;
     use crate::{ClientFile, Msg, TerminalId};
 
     const MSG: &str = "\n# Please enter the commit message\n";
@@ -638,5 +641,49 @@ mod tests {
         h.core.switch_workspace(main).unwrap();
         assert_eq!(name(&h), "a");
         assert!(editing(&h));
+    }
+
+    /// Opens a diff view, as `diff-status` does, on an empty list.
+    fn diff_view(h: &mut Harness) {
+        let list = |core: &mut crate::Core| core.buffers.create("*List*");
+        h.core.open_view(ViewKind::Diff, list).unwrap();
+    }
+
+    /// The current workspace's suspended view kinds.
+    fn suspended(h: &Harness) -> Vec<ViewKind> {
+        let current = h.core.current_workspace().unwrap();
+        current.views.iter().map(|v| v.kind).collect()
+    }
+
+    #[test]
+    fn over_a_temporary_view_the_editing_view_takes_the_file() {
+        let mut h = git();
+        let shell = name(&h).to_string();
+        h.keys("C-x 2 C-x o C-x b *scratch*<main> RET");
+        diff_view(&mut h);
+        edit(&mut h, 1, &["COMMIT_EDITMSG"]);
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
+        assert_eq!(
+            name(&h),
+            "COMMIT_EDITMSG",
+            "in the terminal's window, selected"
+        );
+        assert_eq!(suspended(&h), [ViewKind::Diff]);
+        h.keys("C-c C-c");
+        assert_eq!(name(&h), shell);
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
+    }
+
+    #[test]
+    fn another_workspace_in_a_temporary_view_gets_the_file_in_its_editing_view() {
+        let mut h = git();
+        let main = h.core.workspace().unwrap();
+        diff_view(&mut h);
+        h.new_workspace("other", "p");
+        edit(&mut h, 1, &["a"]);
+        h.core.switch_workspace(main).unwrap();
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
+        assert_eq!(name(&h), "a");
+        assert_eq!(suspended(&h), [ViewKind::Diff]);
     }
 }

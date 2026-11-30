@@ -1,4 +1,4 @@
-//! The diff view (M9): a temporary full-frame layout of the current workspace, the changed-file
+//! The diff view (M9): a temporary view of the current workspace, the changed-file
 //! list on the left and a window for the diff on the right.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +13,7 @@ use crate::command::Args;
 use crate::display::Segment;
 use crate::settings::FaceName;
 use crate::timer::TimerId;
+use crate::view::{Opened, ViewKind, all_windows_mut};
 use crate::window::{DiffRow, Tree, Window, WindowId};
 use crate::workspace::{Windows, WorkspaceId};
 use crate::{
@@ -39,12 +40,14 @@ pub(crate) const HINTS: &[(&[&str], &str)] = &[
     (&["diff-discard"], "discard"),
     (&["diff-toggle"], "fold"),
     (&["diff-refresh"], "refresh"),
+    (&["diff-visit"], "visit"),
     (&["diff-quit"], "quit"),
 ];
 
 /// `HINTS` without staging and discarding, which a revisions diff refuses.
-const REVISIONS_HINTS: &[(&[&str], &str)] =
-    &[HINTS[0], HINTS[1], HINTS[2], HINTS[5], HINTS[6], HINTS[7]];
+const REVISIONS_HINTS: &[(&[&str], &str)] = &[
+    HINTS[0], HINTS[1], HINTS[2], HINTS[5], HINTS[6], HINTS[7], HINTS[8],
+];
 
 /// A line of the list point can be kept on across a refresh.
 #[derive(Clone, Debug, PartialEq)]
@@ -340,9 +343,11 @@ impl Core {
                 Ok(files) => files,
                 Err(err) => return self.echo(err),
             };
-            self.leave_diff_view();
             let answer = revisions_answer(root.clone(), &revisions.repository, Ok(files));
-            let id = self.show_diff_list(None, name, Some(revisions));
+            let id = match self.show_diff_list(None, name, Some(revisions)) {
+                Ok((id, _)) => id,
+                Err(err) => return self.echo(err),
+            };
             let list = self.buffers.get_mut(id).and_then(|b| b.diff_list_mut());
             let list = list.expect("just made");
             (list.roots, list.answer) = (vec![root], Some(answer));
@@ -570,11 +575,8 @@ impl Core {
         }
         let point = target.map_or(0, |line| buffer.char_idx(line, 0).expect("a row's line"));
         buffer.set_marker(buffer.point, point).expect("in the text");
-        let windows = (self.windows.windows_mut()).chain(
-            (self.workspaces.iter_mut())
-                .flat_map(|w| w.windows.iter_mut())
-                .flat_map(|w| w.windows_mut()),
-        );
+        let windows =
+            all_windows_mut(&mut self.windows, &mut self.workspaces).flat_map(Windows::windows_mut);
         for window in windows.filter(|w| w.buffer() == id) {
             window
                 .set_point(&mut self.buffers, point)
@@ -681,7 +683,7 @@ impl Core {
     pub(crate) fn sync_diff(&mut self, now: Instant, effects: &mut Effects) {
         let Some(id) = self
             .diff_list_here()
-            .filter(|_| self.windows.saved.is_some())
+            .filter(|_| self.windows.kind == ViewKind::Diff)
         else {
             return;
         };
@@ -765,8 +767,10 @@ impl Core {
         let buffer = self.buffers.get_mut(old).expect("just created");
         buffer.set_text(&diff.old.to_string());
         buffer.set_grammar(&file);
-        let workspace = self.buffers.get(list).expect("a live list").workspace;
-        self.buffers.get_mut(old).expect("just created").workspace = workspace;
+        let list_buffer = self.buffers.get(list).expect("a live list");
+        let (workspace, view) = (list_buffer.workspace, list_buffer.view);
+        let buffer = self.buffers.get_mut(old).expect("just created");
+        (buffer.workspace, buffer.view) = (workspace, view);
         let shown = self.shown_mut(list).expect("awaited");
         (shown.old, shown.old_buffer) = (Some(diff.old), Some(old));
         if fixed {
@@ -846,13 +850,15 @@ impl Core {
         }));
     }
 
-    /// A read-only buffer of `text` named `name`, in list `list`'s workspace, as its side buffer.
+    /// A read-only buffer of `text` named `name`, in list `list`'s workspace and view, as its side
+    /// buffer.
     fn side_buffer(&mut self, list: BufferId, name: &str, text: &str) -> BufferId {
-        let workspace = self.buffers.get(list).expect("a live list").workspace;
+        let owner = self.buffers.get(list).expect("a live list");
+        let (workspace, view) = (owner.workspace, owner.view);
         let id = self.buffers.create(name);
         let buffer = self.buffers.get_mut(id).expect("just created");
         buffer.set_text(text);
-        (buffer.read_only, buffer.workspace) = (true, workspace);
+        (buffer.read_only, buffer.workspace, buffer.view) = (true, workspace, view);
         self.shown_mut(list).expect("showing").side = Some(id);
         id
     }
@@ -968,19 +974,22 @@ impl Core {
             let list = b.diff_list_mut()?;
             let shown = list.shown.as_mut().filter(|s| s.visit == Some(request))?;
             shown.visit = None;
-            Some((id, list.window, b.workspace))
+            Some((id, list.window, b.workspace, b.view))
         });
-        let Some((list, window, workspace)) = found else {
+        let Some((list, window, workspace, view)) = found else {
             return Some(result);
         };
-        // A buffer made meanwhile, by `C-x C-f` say, is the one to show.
+        // A buffer made meanwhile, by `C-x C-f` say, is the one to show; the view owns only the
+        // one it makes.
         let made = match self.buffers.visiting_in(path, workspace) {
-            Some(id) => Ok(id),
-            None => result.and_then(|file| self.file_buffer(path, file, true)),
+            Some(id) => Ok((id, None)),
+            None => result.and_then(|file| Ok((self.file_buffer(path, file, true)?, view))),
         };
         match made {
-            Ok(id) => {
-                self.buffers.get_mut(id).expect("live").workspace = workspace;
+            Ok((id, view)) => {
+                let buffer = self.buffers.get_mut(id).expect("live");
+                buffer.workspace = workspace;
+                buffer.view = buffer.view.or(view);
                 self.attach(list, window, id);
             }
             Err(err) => {
@@ -996,7 +1005,7 @@ impl Core {
     fn diff_shown(&self) -> Option<(BufferId, &Window, &Shown)> {
         let list = self
             .diff_list_here()
-            .filter(|_| self.windows.saved.is_some())?;
+            .filter(|_| self.windows.kind == ViewKind::Diff)?;
         let diff = self.buffers.get(list)?.diff_list()?;
         let shown = diff.shown.as_ref().filter(|s| s.old.is_some())?;
         let window = match diff.window == self.windows.selected {
@@ -1077,31 +1086,32 @@ impl Core {
     }
 }
 
-/// Window `id` of the current layout or a saved workspace's.
+/// Window `id` of any view.
 fn view_window<'a>(
     windows: &'a mut Windows,
     workspaces: &'a mut [crate::workspace::Workspace],
     id: WindowId,
 ) -> Option<&'a mut Window> {
-    let saved = workspaces.iter_mut().filter_map(|w| w.windows.as_mut());
-    (std::iter::once(windows).chain(saved)).find_map(|w| w.get_mut(id))
+    all_windows_mut(windows, workspaces).find_map(|w| w.get_mut(id))
 }
 
 impl Ctx<'_> {
-    /// `diff-status`: saves the workspace's layout and shows its changed-file list beside the
-    /// current buffer; while the view is open, selects the list.
+    /// `diff-status`: opens the diff view on the workspace's changed-file list; while the view is
+    /// open, selects the list, and while it is suspended, makes it active again.
     pub(crate) fn diff_status(&mut self) -> Result<(), String> {
         self.outside_minibuffer("Can't show a diff in the minibuffer")?;
         let core = &mut *self.core;
         let name = format!("*Diff*<{}>", core.current_workspace()?.name);
-        if core.diff_revisions_here().is_some() {
-            core.leave_diff_view();
-        }
-        let found = core.diff_list_here();
-        let list = core.show_diff_list(found, name, None);
-        match found {
-            Some(_) => Ok(()),
-            None => {
+        let found = (core.diff_list_here()).filter(|_| core.diff_revisions_here().is_none());
+        let (list, opened) = core.show_diff_list(found, name, None)?;
+        match (found, opened) {
+            // A file the editing view shares with it may have changed.
+            (Some(_), Opened::Back) => {
+                self.rediff(list);
+                Ok(())
+            }
+            (Some(_), _) => Ok(()),
+            (None, _) => {
                 core.render_diff_list(list);
                 self.diff_refresh()
             }
@@ -1113,6 +1123,7 @@ impl Ctx<'_> {
     pub(crate) fn diff_revisions(&mut self, args: Args) -> Result<(), String> {
         self.outside_minibuffer("Can't show a diff in the minibuffer")?;
         let core = &mut *self.core;
+        core.may_open(ViewKind::Diff)?;
         let workspace = core.current_workspace()?.id;
         core.visits += 1;
         let request = core.visits;
@@ -1223,15 +1234,17 @@ impl Ctx<'_> {
 }
 
 impl Core {
-    /// Shows list `found`, or a new list named `name`, as the view's left window, saving the
-    /// layout when the view isn't open.
+    /// Shows list `found`, or a new list named `name`, in the diff view's left window, opening
+    /// the view or making the suspended one active again; a new list replaces the view's old one.
     fn show_diff_list(
         &mut self,
         found: Option<BufferId>,
         name: String,
         revisions: Option<Revisions>,
-    ) -> BufferId {
+    ) -> Result<(BufferId, Opened), String> {
         let core = self;
+        core.may_open(ViewKind::Diff)?;
+        let workspace = Some(core.current_workspace()?.id);
         let list = found.unwrap_or_else(|| {
             let id = core.buffers.create(&name);
             let buffer = core.buffers.get_mut(id).expect("just created");
@@ -1242,37 +1255,59 @@ impl Core {
                 pending: 0,
                 rows: Vec::new(),
                 folded: BTreeSet::new(),
-                window: WindowId(core.next_window + 1),
+                window: WindowId(0),
                 shown: None,
                 near: None,
                 revisions,
             });
             id
         });
-        if core.windows.saved.is_some() {
-            let shown = (core.windows.others.iter()).find(|(_, w)| w.buffer() == list);
-            match shown.map(|(id, _)| *id) {
-                Some(id) => core.select(id),
-                None => core.show_buffer(list),
+        let opened = core.open_view(ViewKind::Diff, |_| list)?;
+        let view = Some(core.windows.id);
+        core.buffers.get_mut(list).expect("live").view = view;
+        let shows = |windows: &Windows, id| {
+            (std::iter::once((&windows.selected, &windows.window)).chain(&windows.others))
+                .find(|(_, w)| w.buffer() == id)
+                .map(|(window, _)| *window)
+        };
+        let window = match opened {
+            Opened::Made => {
+                // The right window shows nothing of the editing view until a diff is shown.
+                let empty = core.buffers.create("*Diff file*");
+                let buffer = core.buffers.get_mut(empty).expect("just created");
+                (buffer.read_only, buffer.workspace, buffer.view) = (true, workspace, view);
+                let right = WindowId(core.next_window);
+                core.next_window += 1;
+                let window = Window::new(&mut core.buffers, empty);
+                core.windows.others.insert(right, window);
+                core.windows.tree = Tree::Split {
+                    side_by_side: true,
+                    ratio: RATIO,
+                    first: Box::new(Tree::Leaf(core.windows.selected)),
+                    second: Box::new(Tree::Leaf(right)),
+                };
+                right
             }
-        } else {
-            let (left, right) = (WindowId(core.next_window), WindowId(core.next_window + 1));
-            core.next_window += 2;
-            let diff = core.windows.window.split(&mut core.buffers);
-            let mut view = Windows::new(Window::new(&mut core.buffers, list), left);
-            view.others.insert(right, diff);
-            view.tree = Tree::Split {
-                side_by_side: true,
-                ratio: RATIO,
-                first: Box::new(Tree::Leaf(left)),
-                second: Box::new(Tree::Leaf(right)),
-            };
-            core.pending_visit = None;
-            let saved = std::mem::replace(&mut core.windows, view);
-            core.windows.saved = Some(Box::new(saved));
-            core.buffers.raise(list);
-        }
-        list
+            Opened::Back | Opened::Already => {
+                let old = (core.buffers.recent())
+                    .find(|&(id, b)| id != list && b.view == view && b.diff_list().is_some())
+                    .map(|(id, b)| (id, b.diff_list().expect("a list").window));
+                let window = (shows(&core.windows, list))
+                    .or_else(|| shows(&core.windows, old?.0))
+                    .unwrap_or(core.windows.selected);
+                core.select(window);
+                core.show_buffer(list);
+                let Some((old, window)) = old else {
+                    return Ok((list, opened));
+                };
+                core.drop_shown(old);
+                core.kill_buffer(old);
+                window
+            }
+        };
+        let diff = core.buffers.get_mut(list).and_then(|b| b.diff_list_mut());
+        diff.expect("a list").window = window;
+        Ok((list, opened))
     }
 }
 
@@ -1351,7 +1386,7 @@ impl Ctx<'_> {
     pub(crate) fn diff_file(&mut self, forward: bool) -> Result<(), String> {
         let core = &mut *self.core;
         let list = (core.diff_list_here())
-            .filter(|_| core.windows.saved.is_some())
+            .filter(|_| core.windows.kind == ViewKind::Diff)
             .ok_or("No diff view")?;
         let buffer = core.buffers.get(list).expect("found");
         let files = (buffer.diff_list().expect("a list").rows.iter())
@@ -1437,7 +1472,7 @@ impl Ctx<'_> {
             Action::Discard => "Nothing to discard",
         };
         let id = (core.diff_list_here())
-            .filter(|_| core.windows.saved.is_some())
+            .filter(|_| core.windows.kind == ViewKind::Diff)
             .ok_or("No diff view")?;
         let buffer = core.buffers.get(id).expect("found");
         let list = buffer.diff_list().expect("a list");
@@ -1708,12 +1743,11 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// `diff-visit`: quits the view and shows the diff's file at point in the restored layout;
-    /// with the region active, only deactivates it.
-    pub(crate) fn diff_visit(&mut self) -> Result<(), String> {
-        if self.core.windows.window.active() {
-            self.core.windows.window.set_active(false);
-            return Ok(());
+    /// `diff-visit`: exits the view, then shows the shown diff's file in the restored selected
+    /// window with point where it was in the diff window; the view gives up the buffer as it exits.
+    pub(crate) fn diff_visit(&mut self, args: Args) -> Result<(), String> {
+        if self.core.windows.kind != ViewKind::Diff {
+            return Err("No diff view".into());
         }
         let core = &*self.core;
         let visit = core.diff_shown().map(|(_, window, shown)| {
@@ -1732,7 +1766,10 @@ impl Ctx<'_> {
             };
             (shown.fixed(), window.buffer(), repository.join(file), at)
         });
-        self.diff_quit()?;
+        let keep = visit.as_ref().filter(|v| !v.0).map(|v| v.1);
+        if !self.exit_view("diff-visit", &args, keep)? {
+            return Ok(());
+        }
         let Some((staged, buffer, path, (line, col))) = visit else {
             return Ok(());
         };
@@ -1750,41 +1787,13 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// `diff-quit`: restores the layout the view replaced and kills the list.
-    pub(crate) fn diff_quit(&mut self) -> Result<(), String> {
+    /// `diff-quit`: exits the view, restoring the layout it replaced.
+    pub(crate) fn diff_quit(&mut self, args: &Args) -> Result<(), String> {
         self.outside_minibuffer("Can't quit the diff view from the minibuffer")?;
-        self.core.leave_diff_view().ok_or("No diff view".into())
-    }
-}
-
-impl Core {
-    /// Restores the layout the diff view replaced and kills the list; `None` outside the view.
-    pub(crate) fn leave_diff_view(&mut self) -> Option<()> {
-        let saved = self.windows.saved.take()?;
-        if let Some(list) = self.diff_list_here() {
-            self.drop_shown(list);
+        if self.core.windows.kind != ViewKind::Diff {
+            return Err("No diff view".into());
         }
-        let mut view = std::mem::replace(&mut self.windows, *saved);
-        view.windows_mut()
-            .for_each(|w| w.release(&mut self.buffers));
-        self.pending_visit = None;
-        if let Some(list) = self.diff_list_here() {
-            self.kill_buffer(list);
-        }
-        self.buffers.raise(self.windows.window.buffer());
-        Some(())
-    }
-
-    /// Before buffer `id` is shown in the selected window: quits the diff view, a temporary
-    /// layout, unless `id` is already there or is the list; `false` when quitting killed `id`.
-    pub(crate) fn leave_diff_view_for(&mut self, id: BufferId) -> bool {
-        if self.windows.saved.is_some()
-            && self.windows.window.buffer() != id
-            && self.diff_list_here() != Some(id)
-        {
-            self.leave_diff_view();
-        }
-        self.buffers.get(id).is_some()
+        self.exit_view("diff-quit", args, None).map(drop)
     }
 }
 
@@ -1921,7 +1930,10 @@ mod tests {
         let view = shown(&h);
         assert_eq!(view.len(), 2);
         assert_eq!(view[0].1, "*Diff*<main>");
-        assert_eq!(view[1].1, before[1].1, "the current buffer on the right");
+        assert_eq!(
+            view[1].1, "*Diff file*",
+            "nothing of the editing view on the right"
+        );
         assert_eq!(h.core.windows.selected, view[0].0, "the list is selected");
         h.keys("C-x o");
         h.call("diff-status", Args::default());
@@ -1954,21 +1966,24 @@ mod tests {
         h.new_workspace("other", "other");
         assert_eq!(shown(&h).len(), 1);
         h.core.switch_workspace(main).unwrap();
-        assert!(h.core.windows.saved.is_some());
+        assert!((h.core.windows.kind == ViewKind::Diff));
         assert_eq!(shown(&h), view);
         h.keys("q");
-        assert_eq!(shown(&h).len(), 1, "the saved layout came back with it");
+        assert_eq!(shown(&h).len(), 1, "the editing view came back with it");
     }
 
     #[test]
-    fn a_buffer_killed_in_the_view_leaves_the_saved_layout() {
+    fn a_buffer_killed_in_the_view_leaves_the_editing_view() {
         let mut h = Harness::new(&[("f", "x")]);
         h.open("f");
         h.keys("C-x 2");
         h.call("diff-status", Args::default());
         let f = h.core.buffers.find_here("f").unwrap();
         h.core.kill_buffer(f);
-        assert!(h.core.windows.saved.is_some(), "killing stays in the view");
+        assert!(
+            (h.core.windows.kind == ViewKind::Diff),
+            "killing stays in the view"
+        );
         h.keys("q");
         let names: Vec<_> = shown(&h).into_iter().map(|(_, name)| name).collect();
         assert_eq!(names, ["*scratch*<main>", "*scratch*<main>"]);
@@ -2015,81 +2030,29 @@ mod tests {
         );
     }
 
-    /// The harness over `f` and `g`, `f` current in the top of two windows, and that layout.
-    fn split_over_files() -> (Harness, Vec<(WindowId, String)>, WindowId) {
+    #[test]
+    fn other_commands_are_refused_from_either_window() {
         let mut h = Harness::new(&[("f", "x"), ("g", "y")]);
-        h.read_reply("h", Some(b"z"));
         h.open("g").open("f").keys("C-x 2");
-        let before = shown(&h);
-        let selected = h.core.windows.selected;
-        (h, before, selected)
-    }
-
-    #[test]
-    fn showing_another_buffer_quits_the_view_from_either_window() {
-        let (mut h, before, selected) = split_over_files();
-        for from in ["", "C-x o "] {
-            for (keys, name) in [
-                ("C-x b g RET", "g"),
-                ("C-x C-f C-a C-k /aiditor-test/g RET", "g"),
-                ("C-x C-f C-a C-k /aiditor-test/h RET", "h"),
+        h.call("diff-status", Args::default());
+        let view = shown(&h);
+        // The list, then the diff window.
+        for quit in ["q", "C-c q"] {
+            for keys in [
+                "C-x b", "C-x C-f", "C-x 0", "C-x 1", "C-x 2", "C-x 3", "C-x t l",
             ] {
-                h.call("diff-status", Args::default());
-                h.keys(&format!("{from}{keys}"));
-                assert!(
-                    h.core.windows.saved.is_none(),
-                    "{from}{keys} {:?} {:?}",
-                    h.core.message(),
-                    shown(&h)
-                );
-                assert!(h.core.buffers.find_here("*Diff*<main>").is_none());
-                let mut after = before.clone();
-                after[0].1 = name.into();
-                assert_eq!(shown(&h), after, "{from}{keys}");
-                assert_eq!(h.core.windows.selected, selected);
-                h.keys("C-x b f RET");
+                h.keys(keys);
+                let quit = format!("Quit the diff view first ({quit})");
+                assert_eq!(h.core.message(), Some(quit.as_str()), "{keys}");
+                assert!(h.core.minibuffer().is_none(), "{keys}");
+                let mut now = shown(&h);
+                now.sort_by_key(|(id, _)| id.0);
+                let mut was = view.clone();
+                was.sort_by_key(|(id, _)| id.0);
+                assert_eq!(now, was, "{keys}");
             }
+            h.keys("C-x o");
         }
-        // A link or grep hit followed, from the view, lands in the restored window.
-        h.call("diff-status", Args::default());
-        let g = h.path("g");
-        h.ctx().find_file_at(&g, 0, 1).unwrap();
-        assert!(h.core.windows.saved.is_none());
-        assert_eq!((shown(&h)[0].1.as_str(), h.point()), ("g", 1));
-        // A jump back to another buffer too.
-        h.call("diff-status", Args::default());
-        h.call("xref-go-back", Args::default());
-        assert!(h.core.windows.saved.is_none(), "{:?}", h.core.message());
-        assert_eq!(shown(&h)[0].1, "f");
-    }
-
-    #[test]
-    fn changing_the_window_tree_quits_the_view_first() {
-        let cases = [("C-x 0", 1), ("C-x 1", 1), ("C-x 2", 3), ("C-x 3", 3)];
-        for ((keys, windows), from) in cases.into_iter().flat_map(|c| [(c, ""), (c, "C-x o ")]) {
-            let (mut h, before, selected) = split_over_files();
-            h.call("diff-status", Args::default());
-            h.keys(&format!("{from}{keys}"));
-            assert!(h.core.windows.saved.is_none(), "{keys}");
-            assert_eq!(h.core.windows.tree.leaves().len(), windows, "{keys}");
-            let names: Vec<_> = shown(&h).into_iter().map(|(_, name)| name).collect();
-            assert!(names.iter().all(|n| n == "f"), "{keys} {names:?}");
-            if windows == 3 {
-                assert_eq!(h.core.windows.selected, selected, "{keys} {before:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn showing_a_buffer_in_another_window_quits_the_view() {
-        let mut h = Harness::new(&[("f", "x\n")]);
-        h.open("f").keys("y");
-        h.diffs.insert(h.path("f"), Ok("-x\n+yx\n".into()));
-        h.call("diff-status", Args::default());
-        h.keys("C-x o M-x diff-buffer-with-file RET");
-        assert!(h.core.windows.saved.is_none());
-        let names: Vec<_> = shown(&h).into_iter().map(|(_, name)| name).collect();
-        assert_eq!(names, ["f", "*Diff*"]);
     }
 
     #[test]
@@ -2097,34 +2060,14 @@ mod tests {
         let mut h = inline(false, true, Some("a\nB\n"));
         answer_diff(&mut h, "a\nb\n", "a\nB\n");
         let view = shown(&h);
-        h.keys("C-x o z C-x C-s C-x o C-x o C-c n C-x o n C-x b *Diff*<main> RET");
-        assert!(h.core.windows.saved.is_some(), "{:?}", h.core.message());
+        h.keys("C-x o z C-x C-s C-x o C-x o C-c n C-x o n");
+        assert!(
+            (h.core.windows.kind == ViewKind::Diff),
+            "{:?}",
+            h.core.message()
+        );
         assert_eq!(h.writes.last().unwrap().0, h.path("a/x.rs"));
         assert_eq!(shown(&h), view);
-        // The list again from the diff window shows it there too, in the view.
-        h.keys("C-x o C-x b *Diff*<main> RET");
-        assert!(h.core.windows.saved.is_some());
-    }
-
-    #[test]
-    fn a_buffer_the_quit_kills_is_not_shown() {
-        let mut h = inline(true, false, Some("a\n"));
-        answer_diff(&mut h, "b\n", "a\n");
-        let index = right(&h).name.clone();
-        h.keys(&format!("C-x b {index} RET"));
-        assert!(h.core.windows.saved.is_none());
-        assert!(h.core.buffers.find_here(&index).is_none());
-        assert_eq!(shown(&h).len(), 1);
-    }
-
-    #[test]
-    fn the_workspace_list_from_the_view_quits_it() {
-        let mut h = Harness::new(&[]);
-        h.call("workspace-list", Args::default());
-        h.call("diff-status", Args::default());
-        h.call("workspace-list", Args::default());
-        assert!(h.core.windows.saved.is_none());
-        assert_eq!(shown(&h)[0].1, "*Workspaces*");
     }
 
     /// The view over root `a`, its own repository on `main`, with `x.rs` `staged` and/or
@@ -2136,6 +2079,11 @@ mod tests {
     fn inline_file(name: &str, staged: bool, changed: bool, disk: Option<&str>) -> Harness {
         let mut h = Harness::new(&[]);
         h.read_reply(&format!("a/{name}"), disk.map(str::as_bytes));
+        inline_in(h, name, staged, changed)
+    }
+
+    /// `inline_file` in harness `h`, whose reads are set up.
+    fn inline_in(mut h: Harness, name: &str, staged: bool, changed: bool) -> Harness {
         let project = &mut h.core.projects[0].project;
         project.primary.path = h.dir.join("a");
         project.roots = Vec::new();
@@ -2409,14 +2357,12 @@ mod tests {
     }
 
     #[test]
-    fn c_g_quits_to_the_file_at_point_keeping_unsaved_edits() {
+    fn visit_with_unsaved_edits() {
         let mut h = inline(false, true, Some("a\nb\nc\n"));
         answer_diff(&mut h, "a\nb\nc\n", "a\nb\nc\n");
-        h.keys("C-x o C-n C-n x");
-        h.keys("C-SPC C-g");
-        assert!(h.core.windows.saved.is_some(), "C-g first drops the region");
-        h.keys("C-g");
-        assert!(h.core.windows.saved.is_none());
+        h.keys("C-x o C-n C-n x C-c RET");
+        assert_eq!(h.core.minibuffer(), None, "nothing asked");
+        assert!((h.core.windows.kind != ViewKind::Diff));
         assert_eq!(shown(&h).len(), 1);
         assert_eq!(h.core.current().path(), Some(h.path("a/x.rs").as_path()));
         assert!(h.core.current().modified());
@@ -2424,13 +2370,65 @@ mod tests {
     }
 
     #[test]
-    fn c_g_from_a_staged_diff_visits_the_file_at_the_line() {
+    fn exiting_kills_only_the_files_the_view_visited() {
+        let mut h = inline(false, true, Some("a\nb\n"));
+        answer_diff(&mut h, "a\n", "a\nb\n");
+        let x = h.path("a/x.rs");
+        assert!(h.core.buffers.visiting_in(&x, h.core.workspace()).is_some());
+        h.keys("q");
+        assert!(h.core.buffers.visiting_in(&x, h.core.workspace()).is_none());
+        let mut h = Harness::new(&[]);
+        h.read_reply("a/x.rs", Some(b"a\nb\n"));
+        h.open("a/x.rs");
+        let mut h = inline_in(h, "x.rs", false, true);
+        answer_diff(&mut h, "a\n", "a\nb\n");
+        let x = h.path("a/x.rs");
+        h.keys("q");
+        assert!(
+            h.core.buffers.visiting_in(&x, h.core.workspace()).is_some(),
+            "open before"
+        );
+    }
+
+    #[test]
+    fn back_to_a_suspended_view_rediffs() {
+        let mut h = inline(false, true, Some("a\nb\n"));
+        answer_diff(&mut h, "a\n", "a\nb\n");
+        let (view, point) = (shown(&h), h.point());
+        let scratch = h.core.buffers.find_here("*scratch*<main>").unwrap();
+        h.core.reveal(scratch);
+        assert!((h.core.windows.kind != ViewKind::Diff), "suspended");
+        (h.collect_effects, h.effects) = (true, Vec::new());
+        h.call("diff-status", Args::default());
+        assert_eq!((shown(&h), h.point()), (view, point));
+        let asked = (h.effects.iter()).any(|e| matches!(e, Effect::File(FileOp::DiffLines { .. })));
+        assert!(asked, "the shown diff is asked again");
+    }
+
+    #[test]
+    fn c_g_no_longer_visits() {
+        let mut h = inline(false, true, Some("a\nb\n"));
+        answer_diff(&mut h, "a\n", "a\nb\n");
+        let x = right(&h).path().map(Path::to_path_buf);
+        h.keys("C-x o C-n C-SPC C-g");
+        assert!(
+            (h.core.windows.kind == ViewKind::Diff),
+            "C-g first drops the region"
+        );
+        h.keys("C-g");
+        assert!((h.core.windows.kind != ViewKind::Diff));
+        assert_eq!(h.core.current().name, "*scratch*<main>");
+        assert!(x.is_some_and(|x| h.core.buffers.visiting_in(&x, h.core.workspace()).is_none()));
+    }
+
+    #[test]
+    fn a_staged_diff_visits_the_file_at_the_line() {
         let mut h = inline(true, false, Some("a\nb\nc\n"));
         answer_diff(&mut h, "a\n", "a\nb\nc\n");
-        h.keys("C-x o C-n C-g");
+        h.keys("C-x o C-n C-c RET");
         assert_eq!(h.core.current().path(), Some(h.path("a/x.rs").as_path()));
         assert_eq!(h.core.current().line_col(h.point()).unwrap(), (2, 0));
-        assert!(h.core.buffers.find_here("x.rs (index)").is_none());
+        assert!(h.core.buffers.find("x.rs (index)").is_none());
     }
 
     #[test]
@@ -2458,7 +2456,7 @@ mod tests {
         let mut h = inline(false, true, Some("a\n"));
         h.keys("M-x C-g");
         assert!(h.core.prompts.minibuffer.is_none());
-        assert!(h.core.windows.saved.is_some(), "the view stays");
+        assert!((h.core.windows.kind == ViewKind::Diff), "the view stays");
     }
 
     #[test]
@@ -2492,7 +2490,10 @@ mod tests {
         h.keys("C-x o p");
         assert_eq!(h.core.message(), Some("No previous change"));
         h.keys("C-g");
-        assert!(h.core.windows.saved.is_none(), "C-g in the list quits too");
+        assert!(
+            (h.core.windows.kind != ViewKind::Diff),
+            "C-g in the list quits too"
+        );
     }
 
     #[test]
@@ -2533,6 +2534,7 @@ mod tests {
         assert!(bar.contains("change 1/1 │ 2:0"), "{bar}");
         let hints = &frame.key_hints;
         assert_eq!(hints[0], ("C-c n/p".into(), "change"), "{hints:?}");
+        assert!(hints.contains(&("C-c RET".into(), "visit")), "{hints:?}");
         assert!(hints.contains(&("C-c q".into(), "quit")), "{hints:?}");
         assert!(
             hints.iter().all(|(_, a)| *a != "fold"),
@@ -2974,6 +2976,8 @@ mod tests {
             "{hints:?}"
         );
         assert!(hints.contains(&("k".into(), "discard")), "{hints:?}");
+        assert!(hints.contains(&("RET".into(), "visit")), "{hints:?}");
+        assert!(hints.contains(&("q".into(), "quit")), "{hints:?}");
     }
 
     #[test]
@@ -3388,9 +3392,19 @@ mod tests {
             "{}",
             h.text()
         );
+        let view = h.core.windows.id;
         h.call("diff-status", Args::default());
         assert_eq!(h.text(), "Reading status...");
         assert_eq!(h.core.windows.tree.leaves().len(), 2);
+        assert_eq!(h.core.windows.id, view, "the same view");
+        assert_eq!(
+            h.core
+                .buffers
+                .recent()
+                .filter(|(_, b)| b.diff_list().is_some())
+                .count(),
+            1
+        );
         h.call("diff-revisions", Args::default());
         let Some(Effect::File(FileOp::GitRefs { request, roots })) = take(&mut h, |e| {
             matches!(e, Effect::File(FileOp::GitRefs { .. }))

@@ -8,6 +8,7 @@ use std::path::Path;
 use crate::buffer::{BufferId, MarkerId, scratch_name, unique};
 use crate::command::Args;
 use crate::project::ProjectId;
+use crate::view::{ViewId, ViewKind};
 use crate::window::{Tree, Window, WindowId};
 use crate::{Core, Ctx};
 
@@ -21,36 +22,40 @@ pub struct Workspace {
     pub project: ProjectId,
     /// When it was last shown, counting shows; the highest is the most recent.
     pub(crate) shown: u64,
-    /// Its window configuration while another workspace is current; `None` while it is current.
+    /// Its active view while another workspace is current; `None` while it is current.
     pub(crate) windows: Option<Windows>,
+    /// Its views but the active one: the editing view while a temporary view is active, and
+    /// suspended temporary views.
+    pub(crate) views: Vec<Windows>,
     /// Positions jumps left, newest last.
     pub(crate) back: Vec<(BufferId, MarkerId)>,
     /// Positions `xref-go-back` left, newest last.
     pub(crate) forward: Vec<(BufferId, MarkerId)>,
 }
 
-/// The active or saved window configuration of a workspace.
+/// A view of a workspace: its own window layout, of one kind.
 pub(crate) struct Windows {
+    pub(crate) id: ViewId,
+    pub(crate) kind: ViewKind,
     pub(crate) window: Window,
     pub(crate) selected: WindowId,
     pub(crate) others: HashMap<WindowId, Window>,
     pub(crate) tree: Tree,
-    /// The layout the diff view replaced, restored when it quits; never itself has one.
-    pub(crate) saved: Option<Box<Windows>>,
 }
 
 impl Windows {
-    pub(crate) fn new(window: Window, selected: WindowId) -> Self {
+    pub(crate) fn new(window: Window, selected: WindowId, id: ViewId, kind: ViewKind) -> Self {
         Windows {
+            id,
+            kind,
             window,
             selected,
             others: HashMap::new(),
             tree: Tree::Leaf(selected),
-            saved: None,
         }
     }
 
-    /// Window `id` of this layout, not a saved one's.
+    /// Window `id` of this layout.
     pub(crate) fn get_mut(&mut self, id: WindowId) -> Option<&mut Window> {
         match id == self.selected {
             true => Some(&mut self.window),
@@ -58,13 +63,9 @@ impl Windows {
         }
     }
 
-    /// Every window, a saved layout's included.
+    /// Every window.
     pub(crate) fn windows_mut(&mut self) -> impl Iterator<Item = &mut Window> {
-        let saved = (self.saved.iter_mut())
-            .flat_map(|s| std::iter::once(&mut s.window).chain(s.others.values_mut()));
-        std::iter::once(&mut self.window)
-            .chain(self.others.values_mut())
-            .chain(saved)
+        std::iter::once(&mut self.window).chain(self.others.values_mut())
     }
 
     /// Drops killed buffers from every window's history; a window that showed one shows its
@@ -89,9 +90,27 @@ impl Workspace {
             project,
             shown: 0,
             windows: None,
+            views: Vec::new(),
             back: Vec::new(),
             forward: Vec::new(),
         }
+    }
+
+    /// Its editing view, made active if a temporary view was, which is then suspended; for a
+    /// workspace that isn't current.
+    pub(crate) fn editing_view(&mut self) -> &mut Windows {
+        let active = self.windows.as_mut().expect("not current");
+        if active.kind.temporary() {
+            let at = (self.views.iter().position(|v| v.kind == ViewKind::Editing))
+                .expect("every workspace has an editing view");
+            std::mem::swap(active, &mut self.views[at]);
+        }
+        active
+    }
+
+    /// Its active view while it isn't current, and its other views.
+    pub(crate) fn views_mut(&mut self) -> impl Iterator<Item = &mut Windows> {
+        self.windows.iter_mut().chain(self.views.iter_mut())
     }
 }
 
@@ -110,9 +129,7 @@ impl Core {
             .get_mut(scratch)
             .expect("just created")
             .workspace = Some(id);
-        let selected = WindowId(self.next_window);
-        self.next_window += 1;
-        let windows = Windows::new(Window::new(&mut self.buffers, scratch), selected);
+        let windows = self.new_view(ViewKind::Editing, scratch);
         self.show_workspace(Some(id), windows);
         id
     }
@@ -136,19 +153,19 @@ impl Core {
         let current = self.buffers.workspace;
         match (self.workspaces.iter_mut()).find(|w| Some(w.id) == current) {
             Some(current) => current.windows = Some(old),
-            // The lobby's windows belong to no workspace.
-            None => old.windows_mut().for_each(|w| w.release(&mut self.buffers)),
-        }
-        if let Some(id) = id {
-            if current.is_none() {
-                let lists: Vec<_> = (self.buffers.recent())
-                    .filter(|(_, b)| b.workspace.is_none() && b.workspace_list().is_some())
+            // The lobby's view belongs to no workspace.
+            None => {
+                old.windows_mut().for_each(|w| w.release(&mut self.buffers));
+                let lobby: Vec<_> = (self.buffers.recent())
+                    .filter(|(_, b)| b.view == Some(old.id))
                     .map(|(b, _)| b)
                     .collect();
-                for list in lists {
+                for list in lobby {
                     self.kill_buffer(list);
                 }
             }
+        }
+        if let Some(id) = id {
             self.shown += 1;
             let shown = self.shown;
             let new = (self.workspaces.iter_mut().find(|w| w.id == id)).expect("shown is live");
@@ -158,13 +175,14 @@ impl Core {
         self.buffers.raise(self.windows.window.buffer());
     }
 
-    /// Shows the lobby: no current workspace, and one window on a fresh `*Workspaces*` that
-    /// belongs to none.
+    /// Shows the lobby: no current workspace, and a workspace list view on a fresh `*Workspaces*`
+    /// that belongs to none.
     pub(crate) fn show_lobby(&mut self) {
-        let messages = self.messages();
-        let selected = WindowId(self.next_window);
-        self.next_window += 1;
-        let windows = Windows::new(Window::new(&mut self.buffers, messages), selected);
+        let list = self.buffers.create("*Workspaces*");
+        let windows = self.new_view(ViewKind::Workspaces, list);
+        let buffer = self.buffers.get_mut(list).expect("just created");
+        (buffer.workspace, buffer.view) = (None, Some(windows.id));
+        buffer.major_mode = crate::workspace_list::MODE;
         self.show_workspace(None, windows);
         self.list_workspaces().expect("a new list has its point");
     }
@@ -185,11 +203,11 @@ impl Core {
         }
         let mut killed = self.workspaces.remove(at);
         self.watch.dirty = true;
-        let windows = killed
-            .windows
-            .as_mut()
-            .expect("a workspace not current saves its windows");
-        for window in windows.windows_mut() {
+        assert!(
+            killed.windows.is_some(),
+            "a workspace not current saves its windows"
+        );
+        for window in killed.views_mut().flat_map(Windows::windows_mut) {
             window.release(&mut self.buffers);
         }
         let jumps = killed.back.drain(..).chain(killed.forward.drain(..));
@@ -565,14 +583,15 @@ mod tests {
     }
 
     #[test]
-    fn killing_the_lobby_list_shows_messages() {
+    fn the_lobby_list_is_not_killed_by_name() {
         let mut h = Harness::new(&[]);
         let sole = h.core.workspace().unwrap();
         h.core.kill_workspace(sole).unwrap();
         h.keys("C-x k RET");
-        assert_eq!(name(&h), "*Messages*");
-        h.keys("C-x t l");
         assert_eq!(name(&h), "*Workspaces*");
+        h.keys("q");
+        assert_eq!(name(&h), "*Workspaces*");
+        assert!(h.core.workspaces().is_empty());
     }
 
     #[test]

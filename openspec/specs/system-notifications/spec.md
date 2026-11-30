@@ -41,7 +41,7 @@ The frontend SHALL tell the core whenever its window becomes active or inactive,
 - **THEN** the core treats the window as inactive, then active
 
 ### Requirement: Clicking a notification shows its buffer
-Clicking a notification SHALL bring aiditor to the front and show the notification's buffer in the selected window, switching first to the workspace that owns the buffer when it isn't the current one. A buffer that no longer exists SHALL leave the workspace and windows unchanged. On Linux the frontend SHALL ask the window manager to raise the window, which a Wayland compositor may answer by only marking it as wanting attention.
+Clicking a notification SHALL bring aiditor to the front and show the notification's buffer in the selected window, switching first to the workspace that owns the buffer when it isn't the current one, and then to that workspace's view holding the buffer, else its editing view, suspending a temporary view as `views` says. A buffer that no longer exists SHALL leave the workspace and windows unchanged. On Linux the frontend SHALL ask the window manager to raise the window, which a Wayland compositor may answer by only marking it as wanting attention.
 
 #### Scenario: Buffer in another workspace
 - **GIVEN** a notification for buffer `b` in workspace `one` while workspace `two` is current
@@ -52,6 +52,11 @@ Clicking a notification SHALL bring aiditor to the front and show the notificati
 - **GIVEN** a notification for a buffer that has since been killed
 - **WHEN** the notification is clicked
 - **THEN** the workspace and windows are unchanged
+
+#### Scenario: Over a temporary view
+- **GIVEN** a notification for session buffer `s` of workspace `one`, whose diff view is active
+- **WHEN** the notification is clicked
+- **THEN** `one` is current with its editing view active, its selected window shows `s`, and the diff view is suspended
 
 ### Requirement: Agent session events notify while the session can't be seen
 A session SHALL request a notification tagged with its session buffer and titled `<agent> · <workspace>`, with the names its buffer was given, when it asks for permission (body: the tool call's title), asks a blocking question (body: the question), ends a turn not cancelled (body: `Turn ended` for `end_turn`, otherwise the line the session buffer shows for the end), or fails to start or exits on its own (body: the line `*Messages*` or the echo area gets). A cancelled turn and a non-blocking question SHALL request none. A notification SHALL be requested only while the window is inactive or the current workspace's windows don't show the session buffer.

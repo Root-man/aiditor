@@ -39,9 +39,9 @@ impl Core {
     fn layers(&self) -> impl Iterator<Item = &Keymap> {
         let buffer = self.current();
         // Not in the minibuffer, whose `C-g` and keys come first.
-        let view = (self.windows.saved.as_ref())
-            .filter(|_| self.windows.selected != crate::minibuffer::MINIBUFFER)
-            .map(|_| &"diff-view");
+        let view = (self.windows.kind == crate::view::ViewKind::Diff
+            && self.windows.selected != crate::minibuffer::MINIBUFFER)
+            .then_some(&"diff-view");
         let modes = (buffer.minor_modes.iter())
             .chain(view)
             .chain([&buffer.major_mode, &"global"]);
@@ -80,7 +80,10 @@ impl Core {
         };
         found.into_iter().min_by_key(|keys| {
             let plain = |k: &&Key| matches!(k.code, KeyCode::Char(_)) && **k == Key::plain(k.code);
+            // `C-g` aborts everywhere, so a view's own key for the command names it instead.
+            let c_g = keys.len() == 1 && keys[0].ctrl && keys[0].code == KeyCode::Char('g');
             (
+                c_g,
                 keys.len(),
                 keys.iter().filter(|k| !plain(k)).count(),
                 text(keys),

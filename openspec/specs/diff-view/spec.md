@@ -6,21 +6,26 @@ The diff view: a temporary full-frame layout of the current workspace listing th
 ## Requirements
 
 ### Requirement: The view replaces and restores the workspace's layout
-`diff-status` SHALL save the current workspace's window layout and replace it with two side-by-side windows: the workspace's changed-file list on the left, about a third of the frame wide and selected, and a window on the right showing the buffer that was current until a file's diff is shown there. Quitting the view (`q` in the list, `C-c q` in either window) SHALL restore the saved layout as it was and kill the list; no other buffer SHALL be killed but the view's own buffers holding an index text or why a file has no diff. Running `diff-status` while the view is open SHALL select the list's window. The saved layout SHALL travel with the workspace when another one is shown, and killing a buffer SHALL update the saved layout's windows as it updates the shown ones. The command SHALL refuse in the minibuffer and in the lobby.
+`diff-status` SHALL open the diff view, a temporary view (see `views`), with two side-by-side windows: the workspace's changed-file list on the left, about a third of the frame wide and selected, and a window on the right that shows no buffer of the editing view until a file's diff is shown there. Exiting the view (`q` in the list, `C-c q` in either window, `C-g`) SHALL exit it as a temporary view exits, killing the list, the buffers holding an index text or why a file has no diff, and the file buffers the view visited; file buffers that were open before SHALL stay. Running `diff-status` while the view is open SHALL select the list's window; while it is suspended, it SHALL make it active again. `diff-status` over a revisions diff, and `diff-revisions` over a status diff, SHALL replace the list inside the same view rather than exit it. The command SHALL refuse in the minibuffer and in the lobby.
 
 #### Scenario: Whatever the layout was
 - **GIVEN** a workspace split into three windows
 - **WHEN** `diff-status` runs
-- **THEN** the frame shows two windows, the list left and selected, the previously current buffer right
+- **THEN** the frame shows two windows, the list left and selected
 
 #### Scenario: Quitting restores the layout
 - **WHEN** the view is quit from either window
-- **THEN** the three windows come back with their buffers and the selected window, the list buffer is gone and every other buffer stays open
+- **THEN** the three windows come back with their buffers and the selected window, the list buffer is gone and every buffer open before the view stays open
 
 #### Scenario: Running it again selects the list
 - **GIVEN** the view is open with the right window selected
 - **WHEN** `diff-status` runs again
 - **THEN** the list's window is selected and the layout is unchanged
+
+#### Scenario: The other diff replaces the list
+- **GIVEN** the view shows the status diff
+- **WHEN** `diff-revisions` runs and is answered
+- **THEN** the same view shows the revisions list in the list's window, the status list is gone and nothing was asked about modified files
 
 ### Requirement: The list shows each root's staged and unstaged files
 The list SHALL ask git status for every root of the workspace's project, in the project's order, and show `Reading status...` until the answer. Each git root SHALL be a bold heading with its directory's name and `⎇ <branch>` in the branch face, after a fold mark (`▾` open, `▸` folded) when it has files, followed by a `Staged` group (files with a staged change) and a `Changes` group (files with an unstaged change, untracked included), each heading a fold mark, the name in the group face and its count right-aligned in a column 3 digits wide, so that counts line up, and each file a row with its status letter in the change's face and its path relative to the root, its directory part dim. A file staged and changed again SHALL be listed in both groups. A group without files SHALL be left out; a root with no changes SHALL say `No changes`, a root outside a repository `not a git repository`, and a git failure its error on one line. Roots SHALL be separated by a blank line. The list SHALL never wrap: a file row wider than its window SHALL have its path cut from the left, starting with `…`. The row of point SHALL be in `hl-line` whether or not the list's window is selected.
@@ -69,7 +74,7 @@ The list's rows SHALL change only when refreshed with `g` in the list or `C-c g`
 - **THEN** point is on the second file's row
 
 ### Requirement: One mode line under both windows
-While the list's window has a window to its right along its bottom edge, the list's window SHALL draw no mode line, and that window's mode line SHALL span from the list's left edge to its own right edge, drawn active while either window is selected.
+The list's window SHALL draw no mode line, and the diff window's mode line SHALL span from the list's left edge to its own right edge, drawn active while either window is selected.
 
 #### Scenario: One mode line
 - **WHEN** the view is open
@@ -127,14 +132,6 @@ The view SHALL hold the old side's text. 50 ms after the last edit or revert of 
 - **WHEN** point is on a changed line whose old text was `b`
 - **THEN** copying puts `b` and a newline on the kill ring
 
-### Requirement: Quitting to the file
-`C-g` in either window of the view SHALL quit the view as `C-c q` does and then show the shown diff's file in the restored selected window with point where it was in the diff window; for a `Staged` diff the file is visited and point goes to the same line and column. While the region is active, `C-g` SHALL only deactivate it. In the minibuffer, `C-g` and the view's other keys SHALL keep their minibuffer meaning.
-
-#### Scenario: C-g with unsaved edits
-- **GIVEN** an edited, unsaved `Changes` diff with point on line 3
-- **WHEN** `C-g` is pressed
-- **THEN** the layout is restored, its selected window shows the file's buffer with point on line 3, and the buffer is still modified
-
 ### Requirement: The diff's mode line
 The mode line under the view, while the diff window shows the shown diff's buffer, SHALL show what the buffer's mode line shows (the file, its root when the project has several, the modified mark), then the added and removed line counts as `+<added> −<removed>` and the sides compared (`HEAD → index` or `index → working tree`); on its right, after the branch (named for a `Staged` diff's index text too, which has no file) and before point's position, `change <i>/<n>` when point is in a change, else `<n> changes` (`1 change` for one).
 
@@ -176,7 +173,11 @@ The echo line SHALL show the view's key hints while the list or the diff window 
 
 #### Scenario: Hints in the diff window
 - **WHEN** the diff window is selected
-- **THEN** the echo line shows `C-c n/p` for changes and `C-c q` for quit
+- **THEN** the echo line shows `C-c n/p` for changes, `C-c RET` for visit and `C-c q` for quit
+
+#### Scenario: Hints in the list
+- **WHEN** the list is selected
+- **THEN** the echo line shows `RET` for visit and `q` for quit
 
 ### Requirement: Folding a group
 `TAB` in the list on a `Staged` or `Changes` heading, or on a file under it, SHALL fold that group, hiding its files and showing `▸` before its name with its count kept, or unfold it, and SHALL move point to the group's heading. The other group SHALL stay as it was. A refresh SHALL keep folded groups folded; a folded group whose root is folded SHALL be folded again when the root unfolds.
@@ -279,25 +280,15 @@ When the list is refreshed and point's row is still listed, point in the diff wi
 - **WHEN** it is staged and the list refreshes with the file still changed
 - **THEN** point is on the same line, not on the first change
 
-### Requirement: Other commands leave the view first
-While the diff view is open, any command or service answer that would show another buffer in a window or change the window tree SHALL quit the view first, as `q` does, and then run in the restored layout: switching to or visiting a buffer (`C-x b`, `C-x C-f`, `C-x p f`, a grep hit or a link followed, a jump back or forward to another buffer, a session, terminal, list or notification's buffer shown), showing a buffer in another window, and splitting or deleting windows (`C-x 2`, `C-x 3`, `C-x 0`, `C-x 1`). Editing and saving the shown file, `C-x o`, the minibuffer and its previews, the view's own commands and its showing of a diff's buffers, switching to the list itself, killing a buffer and showing another workspace SHALL leave the view open. A buffer that quitting the view kills SHALL not be shown.
+### Requirement: Visiting the file at point
+`RET` in the list and `C-c RET` in the diff window (`diff-visit`) SHALL exit the view as commands that exit and then act do, then show the shown diff's file in the restored selected window with point where it was in the diff window; for a `Staged` diff the file is visited and point goes to the same line and column. A file buffer the view visited SHALL stay open with its edits. With no diff shown, `diff-visit` SHALL only exit the view.
 
-#### Scenario: Visiting a file from either window
-- **GIVEN** the view is open with the list or the diff window selected
-- **WHEN** `C-x p f`, `C-x C-f` or `C-x b` picks another buffer
-- **THEN** the saved layout is back, the list is gone and the buffer shows in the restored selected window
+#### Scenario: Visit with unsaved edits
+- **GIVEN** an edited, unsaved `Changes` diff of a file the view visited, with point on line 3
+- **WHEN** `C-c RET` is pressed
+- **THEN** the layout is restored, its selected window shows the file's buffer with point on line 3, the buffer is still modified, and nothing was asked
 
-#### Scenario: Changing the window tree
-- **GIVEN** the view is open
-- **WHEN** `C-x 0`, `C-x 1`, `C-x 2` or `C-x 3` runs
-- **THEN** the view is quit and the command acts on the restored layout's selected window
-
-#### Scenario: Showing a buffer in another window
-- **GIVEN** the view is open
-- **WHEN** an answer shows a buffer in another window
-- **THEN** the view is quit and the buffer shows beside the restored selected window
-
-#### Scenario: Working in the view
-- **GIVEN** the view is open with a file's diff shown
-- **WHEN** the file is edited and saved, `C-x o` moves between the two windows, or the view's keys move between files
-- **THEN** the view stays open
+#### Scenario: C-g no longer visits
+- **GIVEN** a `Changes` diff is shown with the diff window selected
+- **WHEN** `C-g` is pressed with no region active
+- **THEN** the layout is restored with the buffer it had selected, not the diff's file

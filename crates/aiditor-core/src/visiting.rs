@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use crate::buffer::{self, Buffer, BufferId, Buffers, Kind};
 use crate::command::Args;
+use crate::view::all_windows_mut;
 use crate::workspace::WorkspaceId;
 use crate::{Core, Ctx, Effect, FileOp, TerminalOp, VisitIntent};
 
@@ -240,7 +241,7 @@ impl Ctx<'_> {
     pub(crate) fn find_path(&mut self, path: PathBuf) {
         self.core.pending_visit = None;
         match self.core.buffers.visiting(&path) {
-            Some(id) => self.core.switch_to(id),
+            Some(id) => self.core.adopt_and_switch(id),
             None => {
                 self.core.visits += 1;
                 let intent = VisitIntent {
@@ -518,7 +519,7 @@ impl Core {
     pub(crate) fn visit(&mut self, path: &Path, file: Option<(Vec<u8>, u64)>, refuse: bool) {
         // Two finds of one file can race; the later one switches to the first's buffer.
         if let Some(id) = self.buffers.visiting(path) {
-            return self.switch_to(id);
+            return self.adopt_and_switch(id);
         }
         if let Ok(id) = self.file_buffer(path, file, refuse) {
             self.switch_to(id);
@@ -557,10 +558,7 @@ impl Core {
 
     /// Shows buffer `id` in the selected window, as a jump, and makes it the most recent.
     pub(crate) fn switch_to(&mut self, id: BufferId) {
-        // Before the jump, so it is of the restored window.
-        if !self.leave_diff_view_for(id) {
-            return;
-        }
+        self.backstop(Some(id));
         self.pending_visit = None;
         if self.windows.window.buffer() != id {
             self.push_jump();
@@ -568,11 +566,15 @@ impl Core {
         self.show_buffer(id);
     }
 
+    /// `switch_to` a buffer found by its path, which a view that owned it gives up.
+    fn adopt_and_switch(&mut self, id: BufferId) {
+        self.buffers.get_mut(id).expect("found live").view = None;
+        self.switch_to(id);
+    }
+
     /// Shows buffer `id` in the selected window and makes it the most recent.
     pub(crate) fn show_buffer(&mut self, id: BufferId) {
-        if !self.leave_diff_view_for(id) {
-            return;
-        }
+        self.backstop(Some(id));
         self.buffers.raise(id);
         if self.windows.window.buffer() != id {
             self.pending_visit = None;
@@ -611,8 +613,7 @@ impl Core {
             self.pending_visit = None;
         }
         let next = replacement(&self.buffers, id, self.buffers.workspace);
-        let saved = (self.workspaces.iter_mut()).filter_map(|w| w.windows.as_mut());
-        let shown = (std::iter::once(&mut self.windows).chain(saved))
+        let shown = all_windows_mut(&mut self.windows, &mut self.workspaces)
             .any(|windows| windows.windows_mut().any(|w| w.buffer() == id));
         // Killed first, so a new scratch gets its name.
         match self.buffers.kill(id).map(|b| b.kind) {
@@ -637,12 +638,12 @@ impl Core {
         let current = self.buffers.workspace;
         self.windows.drop_killed(&mut self.buffers, current, next);
         for workspace in &mut self.workspaces {
-            let Some(windows) = &mut workspace.windows else {
-                continue;
-            };
             // Every live workspace keeps its `*scratch*`, so `next` is only a guard.
-            let theirs = replacement(&self.buffers, id, Some(workspace.id)).unwrap_or(next);
-            windows.drop_killed(&mut self.buffers, Some(workspace.id), theirs);
+            let owner = Some(workspace.id);
+            let theirs = replacement(&self.buffers, id, owner).unwrap_or(next);
+            for windows in workspace.views_mut() {
+                windows.drop_killed(&mut self.buffers, owner, theirs);
+            }
         }
     }
 }

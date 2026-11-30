@@ -44,7 +44,7 @@ pub struct Window {
     /// The first column shown of point's line; moves only to keep point visible.
     left: usize,
     /// The buffers shown here before, most recent last, as Emacs's `window-prev-buffers`.
-    prev: Vec<BufferId>,
+    pub(crate) prev: Vec<BufferId>,
     /// The buffers `previous-buffer` left, most recent last, for `next-buffer`.
     next: Vec<BufferId>,
     /// Whether a session's transcript showed its end at the last redisplay, so it follows output.

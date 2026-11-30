@@ -14,7 +14,7 @@ impl Ctx<'_> {
     pub(crate) fn split_window(&mut self, side_by_side: bool) -> Result<(), String> {
         self.outside_minibuffer("Attempt to split minibuffer window")?;
         let core = &mut *self.core;
-        core.leave_diff_view();
+        core.backstop(None);
         let id = WindowId(core.next_window);
         core.next_window += 1;
         let new = core.windows.window.split(&mut core.buffers);
@@ -29,7 +29,7 @@ impl Ctx<'_> {
     /// keeps the selection, as Emacs's `display-buffer`; a window already showing it is enough.
     pub(crate) fn display_buffer(&mut self, id: BufferId) {
         let core = &mut *self.core;
-        core.leave_diff_view();
+        core.backstop(Some(id));
         if std::iter::once(&core.windows.window)
             .chain(core.windows.others.values())
             .any(|w| w.buffer() == id)
@@ -64,7 +64,7 @@ impl Ctx<'_> {
     pub(crate) fn delete_window(&mut self) -> Result<(), String> {
         let core = &mut *self.core;
         if core.windows.selected != crate::minibuffer::MINIBUFFER {
-            core.leave_diff_view();
+            core.backstop(None);
         }
         let old = core.windows.selected;
         let next = (core.windows.tree.remove(old))
@@ -82,7 +82,7 @@ impl Ctx<'_> {
     pub(crate) fn delete_other_windows(&mut self) -> Result<(), String> {
         self.outside_minibuffer("Can't expand minibuffer to full frame")?;
         let core = &mut *self.core;
-        core.leave_diff_view();
+        core.backstop(None);
         for (_, window) in core.windows.others.drain() {
             window.release(&mut core.buffers);
         }
@@ -357,7 +357,7 @@ impl Core {
         panes: &[(WindowId, display::Rect)],
         chrome: f32,
     ) -> Option<(WindowId, WindowId, display::Rect)> {
-        self.windows.saved.as_ref()?;
+        (self.windows.kind == crate::view::ViewKind::Diff).then_some(())?;
         let shows_list = |id: &WindowId| {
             let window = (self.windows.others.get(id)).unwrap_or(&self.windows.window);
             (self.buffers.get(window.buffer())).is_some_and(|b| b.diff_list().is_some())
