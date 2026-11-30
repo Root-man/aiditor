@@ -73,7 +73,7 @@ Commands that open a temporary view aren't flagged. The open path (`Core::open_v
 
 ### Every view is visited when windows are walked
 
-`Windows::windows_mut` loses its `saved` chain. A `Core::all_windows_mut()` covers `core.windows`, each workspace's `windows` and each workspace's `views`, and replaces the hand-written chains in `kill_buffer` (`visiting.rs:614`), `render_diff_list` (`diff.rs:403`), `view_window` (`diff.rs:1086`) and `kill_workspace`.
+`Windows::windows_mut` loses its `saved` chain. A free function `view::all_windows_mut(&mut windows, &mut workspaces)` (taking the fields, so callers can still borrow `buffers`) covers `core.windows`, each workspace's `windows` and each workspace's `views`, and replaces the hand-written chains in `kill_buffer` (`visiting.rs:614`), `render_diff_list` (`diff.rs:403`), `view_window` (`diff.rs:1086`) and `kill_workspace`.
 
 ### The lobby is a `Workspaces` view without a workspace
 

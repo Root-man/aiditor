@@ -13,6 +13,8 @@ use crate::display::{ModeLine, Segment, WindowDisplay};
 use crate::grep::Searched;
 use crate::project::{Project, ProjectId};
 use crate::settings::{Agent, FaceName};
+use crate::view::{ViewKind, all_windows_mut};
+use crate::workspace::Windows;
 use crate::{AgentId, AgentOp, Core, Ctx, Effect, Open};
 
 const MODE: &str = "agent-sessions-mode";
@@ -525,12 +527,8 @@ impl Core {
             None => buffer.len_chars(),
         };
         buffer.set_marker(buffer.point, point).expect("in the text");
-        let windows = (self.windows.windows_mut()).chain(
-            self.workspaces
-                .iter_mut()
-                .flat_map(|w| w.windows.iter_mut())
-                .flat_map(|w| w.windows_mut()),
-        );
+        let windows =
+            all_windows_mut(&mut self.windows, &mut self.workspaces).flat_map(Windows::windows_mut);
         for window in windows.filter(|w| w.buffer() == id) {
             window
                 .set_point(&mut self.buffers, point)
@@ -547,6 +545,7 @@ impl Ctx<'_> {
     /// shows them in the workspace's sessions buffer, made or rebuilt.
     pub(crate) fn agent_sessions(&mut self) -> Result<(), String> {
         self.outside_minibuffer("Can't list sessions in the minibuffer")?;
+        self.core.may_open(ViewKind::Sessions)?;
         let core = &mut *self.core;
         let workspace = core.current_workspace()?;
         let (project, name) = (workspace.project, format!("*Sessions*<{}>", workspace.name));
@@ -569,18 +568,13 @@ impl Ctx<'_> {
                 answer: None,
             });
         }
-        let here = core.workspace();
-        let found = (core.buffers.recent())
-            .find(|(_, b)| {
-                b.session_list().is_some() && b.workspace.is_some() && b.workspace == here
-            })
-            .map(|(id, _)| id);
-        let id = found.unwrap_or_else(|| {
+        core.open_view(ViewKind::Sessions, |core| {
             let id = core.buffers.create(&name);
             let buffer = core.buffers.get_mut(id).expect("just created");
             (buffer.major_mode, buffer.read_only) = (MODE, true);
             id
-        });
+        })?;
+        let id = core.windows.window.buffer();
         let buffer = core.buffers.get_mut(id).expect("live");
         let at = buffer.session_list_mut().and_then(|l| l.at.take());
         buffer.kind = Kind::SessionList(SessionList {
@@ -593,7 +587,6 @@ impl Ctx<'_> {
             at,
             summary: Vec::new(),
         });
-        core.switch_to(id);
         core.render_sessions(id);
         self.release_agents(project);
         Ok(())
@@ -724,14 +717,20 @@ impl Ctx<'_> {
 
     /// `agent-sessions-visit`: shows the session on point's row, loading it in the current
     /// workspace unless it is open.
-    pub(crate) fn sessions_visit(&mut self) -> Result<(), String> {
+    pub(crate) fn sessions_visit(&mut self, args: &Args) -> Result<(), String> {
         let (_, agent, session) = self.session_row()?;
         let session = session.clone();
-        self.visit_listed(agent, &session)
+        self.visit_listed(agent, &session, args)
     }
 
-    /// Shows the agent's listed session, loading it in the current workspace unless it is open.
-    fn visit_listed(&mut self, agent: usize, session: &SessionId) -> Result<(), String> {
+    /// Shows the agent's listed session, exiting the list, or loads it in the current workspace
+    /// unless it is open.
+    fn visit_listed(
+        &mut self,
+        agent: usize,
+        session: &SessionId,
+        args: &Args,
+    ) -> Result<(), String> {
         let listing = &self.session_rows()?.agents[agent];
         let Some(buffer) = self.core.open_session(&listing.name, session) else {
             let title = match &listing.answer {
@@ -749,6 +748,9 @@ impl Ctx<'_> {
             self.core.echo(echo);
             return Ok(());
         }
+        if !self.exit_view("agent-sessions-visit", args, None)? {
+            return Ok(());
+        }
         let owner = self.core.buffers.get(buffer).and_then(|b| b.workspace);
         if let Some(owner) = owner.filter(|w| Some(*w) != self.core.workspace()) {
             self.core.switch_workspace(owner)?;
@@ -764,7 +766,7 @@ impl Ctx<'_> {
             let hit = self.core.grep.hit(label).ok_or("No match")?;
             let session = self.core.grep.session_of(hit).ok_or("No match")?;
             let (agent, id) = (session.agent, session.id.clone());
-            return self.visit_listed(agent, &id);
+            return self.visit_listed(agent, &id, &Args::default());
         }
         let list = self.session_rows()?;
         let home = std::env::home_dir().ok_or("No home directory")?;
@@ -820,12 +822,10 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    /// `agent-sessions-quit`: kills the sessions buffer.
-    pub(crate) fn sessions_quit(&mut self) -> Result<(), String> {
+    /// `agent-sessions-quit`: exits the list, killing the sessions buffer.
+    pub(crate) fn sessions_quit(&mut self, args: &Args) -> Result<(), String> {
         self.session_rows()?;
-        let id = self.core.windows.window.buffer();
-        self.core.kill_buffer(id);
-        Ok(())
+        self.exit_view("agent-sessions-quit", args, None).map(drop)
     }
 }
 
@@ -1052,7 +1052,7 @@ mod tests {
     fn a_list_killed_while_waiting_is_never_sent() {
         let mut h = work();
         h.core.capture_environments();
-        h.keys("M-x agent-sessions RET C-x k RET");
+        h.keys("M-x agent-sessions RET q");
         let request = (h.effects.iter().rev())
             .find_map(|e| match e {
                 Effect::CaptureEnvironment { request, .. } => Some(*request),
@@ -1354,6 +1354,7 @@ mod tests {
         let mine = vec![info("c1", Some("Mine"), Some("2026-10-28T10:00:00Z"))];
         answer(&mut h, requests[0].0, Ok(mine.clone()));
         answer(&mut h, requests[1].0, Ok(mine));
+        h.core.reveal(session);
         h.core.switch_to(session);
         h.ctx().goto(0).unwrap();
         h.keys("M-x agent-rollback-session RET yes RET");
@@ -1535,11 +1536,18 @@ mod tests {
             h.core.message(),
             Some("claude session ready (modes: auto, plan)")
         );
+        // The list has exited.
         assert_eq!(h.core.windows.window.buffer(), session);
-        h.core.switch_to(list);
-        assert!(body(&h).starts_with("▾ Today  3\n    Fix it ✻ claude       10:00  ○ idle\n"));
+        assert!(h.core.buffers.get(list).is_none());
+        h.keys("M-x agent-sessions RET");
+        let requests = lists(&mut h);
+        let c1 = info("c1", Some("Fix it"), Some("2026-10-28T10:00:00Z"));
+        answer(&mut h, requests[0].0, Ok(vec![c1]));
+        answer(&mut h, requests[1].0, Ok(Vec::new()));
+        assert!(body(&h).starts_with("▾ Today  1\n    Fix it ✻ claude       10:00  ○ idle"));
         h.keys("RET");
         assert_eq!(h.core.windows.window.buffer(), session);
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
         h.keys("x RET");
         let prompts: Vec<_> = (h.agent_ops.drain(..))
             .filter_map(|op| match op {
@@ -1558,20 +1566,76 @@ mod tests {
     }
 
     #[test]
-    fn a_session_loaded_after_leaving_the_list_stays_hidden() {
+    fn a_session_loaded_after_quitting_the_list_shows_in_the_editing_view() {
         let mut h = listed();
-        let list = h.core.windows.window.buffer();
-        h.keys("RET");
-        let other = h.core.buffers.find("*claude stderr*<work>").unwrap();
-        h.core.switch_to(other);
+        h.keys("RET q");
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
         h.send(Msg::AgentStarted {
             id: AgentId(0),
             result: Ok(NewSessionResponse::new("c1")),
         });
-        assert_eq!(h.core.windows.window.buffer(), other);
+        let session = h.core.buffers.find("*claude: Fix it*<work>").unwrap();
+        assert_eq!(h.core.windows.window.buffer(), session);
         assert_eq!(h.core.message(), Some("claude session ready (modes: none)"));
-        h.core.switch_to(list);
-        assert!(body(&h).starts_with("▾ Today  3\n    Fix it ✻ claude       10:00  ○ idle\n"));
+    }
+
+    #[test]
+    fn a_session_loaded_while_the_list_is_suspended_suspends_it_again() {
+        let mut h = listed();
+        h.keys("RET");
+        let session = h.core.buffers.find("*claude: Fix it*<work>").unwrap();
+        let scratch = h.core.buffers.find("*scratch*<work>").unwrap();
+        h.core.reveal(scratch);
+        h.keys("M-x agent-sessions RET");
+        assert_eq!(h.core.windows.kind, ViewKind::Sessions);
+        h.core.reveal(scratch);
+        h.send(Msg::AgentStarted {
+            id: AgentId(0),
+            result: Ok(NewSessionResponse::new("c1")),
+        });
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
+        assert_eq!(h.core.windows.window.buffer(), session);
+        assert!(h.core.buffers.find("*Sessions*<work>").is_some());
+    }
+
+    #[test]
+    fn a_load_answering_inside_a_later_diff_view_suspends_it() {
+        let mut h = listed();
+        h.keys("RET q");
+        let list = |core: &mut Core| core.buffers.create("*List*");
+        h.core.open_view(ViewKind::Diff, list).unwrap();
+        h.send(Msg::AgentStarted {
+            id: AgentId(0),
+            result: Ok(NewSessionResponse::new("c1")),
+        });
+        let session = h.core.buffers.find("*claude: Fix it*<work>").unwrap();
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
+        assert_eq!(h.core.windows.window.buffer(), session);
+        let current = h.core.current_workspace().unwrap();
+        assert!(current.views.iter().any(|v| v.kind == ViewKind::Diff));
+    }
+
+    #[test]
+    fn another_view_is_refused_before_anything_else() {
+        let mut h = work();
+        h.core.projects[0].project.enabled_agents = Some(Vec::new());
+        let list = |core: &mut Core| core.buffers.create("*List*");
+        h.core.open_view(ViewKind::Diff, list).unwrap();
+        h.keys("M-x agent-sessions RET");
+        // Not `No agents enabled`; the bare list has no `q`.
+        assert_eq!(h.core.message(), Some("Quit the diff view first (C-c q)"));
+    }
+
+    #[test]
+    fn full_frame_from_a_split_and_back() {
+        let mut h = work();
+        h.keys("C-x 2");
+        let before = format!("{:?}", h.core.windows.tree);
+        h.keys("M-x agent-sessions RET");
+        assert!(h.core.windows.others.is_empty());
+        h.keys("C-g");
+        assert_eq!(format!("{:?}", h.core.windows.tree), before);
+        assert!(h.core.buffers.find("*Sessions*<work>").is_none());
     }
 
     #[test]
@@ -1595,6 +1659,10 @@ mod tests {
             (h.core.workspace().unwrap(), h.core.windows.window.buffer()),
             (work, session)
         );
+        assert!(
+            h.core.buffers.find("*Sessions*<other>").is_none(),
+            "the list exited"
+        );
     }
 
     #[test]
@@ -1611,6 +1679,7 @@ mod tests {
         answer(&mut h, requests[0].0, Ok(vec![info("c1", None, None)]));
         answer(&mut h, requests[1].0, Ok(Vec::new()));
         assert_eq!(last(&h), "    c1 ✻ claude              ○ idle");
+        h.core.reveal(session);
         h.core.switch_to(session);
         h.keys("a RET");
         assert_eq!(last(&h), "    c1 ✻ claude              ● working");

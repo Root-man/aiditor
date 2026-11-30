@@ -44,6 +44,7 @@ mod syntax;
 pub use syntax::Parse;
 pub mod terminal;
 pub mod timer;
+mod view;
 mod visiting;
 mod watching;
 pub mod window;
@@ -78,6 +79,7 @@ use minibuffer::Prompts;
 use project::{Entry, Loaded, Project, ProjectId, WriteIntent};
 use settings::Settings;
 use timer::{TimerId, Timers};
+use view::{ViewId, ViewKind};
 use window::{Window, WindowId};
 use workspace::{Windows, Workspace, WorkspaceId};
 
@@ -978,6 +980,9 @@ impl Ctx<'_> {
         if command.spec.workspace {
             self.core.current_workspace()?;
         }
+        if command.spec.navigates && self.core.refuses(name) {
+            return Err(self.core.quit_first());
+        }
         if command.spec.region && args.region.is_none() {
             let core = &*self.core;
             let point = core.windows.window.point(&core.buffers);
@@ -1313,6 +1318,8 @@ pub struct Core {
     frame_size: (f32, f32, f32),
     /// The id the next new window gets.
     next_window: usize,
+    /// The id the last new view got.
+    next_view: u64,
     timers: Timers,
     /// Keymaps by mode name, plus `global`.
     keymaps: HashMap<String, Keymap>,
@@ -1412,7 +1419,8 @@ impl Default for Core {
         // The lobby until `launch` makes a workspace; its list fills in below.
         let mut buffers = Buffers::default();
         let list = buffers.create("*Workspaces*");
-        buffers.get_mut(list).expect("just created").major_mode = workspace_list::MODE;
+        let buffer = buffers.get_mut(list).expect("just created");
+        (buffer.major_mode, buffer.view) = (workspace_list::MODE, Some(ViewId::default()));
         let window = Window::new(&mut buffers, list);
         let mut commands = HashMap::new();
         for c in builtins::builtins() {
@@ -1424,12 +1432,13 @@ impl Default for Core {
         }
         let mut core = Core {
             buffers,
-            windows: Windows::new(window, WindowId(0)),
+            windows: Windows::new(window, WindowId(0), ViewId::default(), ViewKind::Workspaces),
             workspaces: Vec::new(),
             next_workspace: 0,
             shown: 0,
             frame_size: (0., 0., 0.),
             next_window: 1,
+            next_view: 0,
             timers: Timers::default(),
             keymaps: HashMap::new(),
             transient: None,

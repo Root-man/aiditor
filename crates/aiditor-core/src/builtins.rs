@@ -287,6 +287,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "find-file",
             spec: ArgSpec {
+                navigates: true,
                 unselected: true,
                 prompts: &["Find file: "],
                 files: Some(0),
@@ -371,6 +372,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "project-open-file",
             spec: ArgSpec {
+                navigates: true,
                 project: true,
                 prompts: &["Project: "],
                 completion: Some(projects_then_free),
@@ -422,6 +424,7 @@ pub(crate) fn builtins() -> Vec<Command> {
             name: "project-find-file",
             // Asks its own question, so it can start indexing before the prompt opens.
             spec: ArgSpec {
+                navigates: true,
                 workspace: true,
                 unselected: true,
                 preview: Some(|core, c| {
@@ -436,6 +439,7 @@ pub(crate) fn builtins() -> Vec<Command> {
             name: "project-grep",
             // Asks its own question, which names the project; the hits are matched already.
             spec: ArgSpec {
+                navigates: true,
                 workspace: true,
                 grep_hits: true,
                 filter: Some(crate::command::Filter::Items(|_, items| {
@@ -545,7 +549,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "workspace-list-visit",
             spec: ArgSpec::default(),
-            handler: |ctx, _| ctx.workspace_list_visit(),
+            handler: |ctx, args| ctx.workspace_list_visit(args),
         },
         Command {
             name: "workspace-list-toggle",
@@ -555,7 +559,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "workspace-list-quit",
             spec: ArgSpec::default(),
-            handler: |ctx, _| ctx.workspace_list_quit(),
+            handler: |ctx, args| ctx.workspace_list_quit(&args),
         },
         Command {
             name: "reload-settings",
@@ -655,12 +659,18 @@ pub(crate) fn builtins() -> Vec<Command> {
         },
         Command {
             name: "split-window-below",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.split_window(false),
         },
         Command {
             name: "split-window-right",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.split_window(true),
         },
         Command {
@@ -670,27 +680,40 @@ pub(crate) fn builtins() -> Vec<Command> {
         },
         Command {
             name: "delete-window",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.delete_window(),
         },
         Command {
             name: "delete-other-windows",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.delete_other_windows(),
         },
         Command {
             name: "xref-go-back",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.core.xref_go(false),
         },
         Command {
             name: "xref-go-forward",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.core.xref_go(true),
         },
         Command {
             name: "switch-to-buffer",
             spec: ArgSpec {
+                navigates: true,
                 prompts: &["Switch to buffer: "],
                 completion: Some(|core, _| core.buffer_names(false)),
                 preview: Some(|core, name| core.buffers.find_here(name).map(Preview::Buffer)),
@@ -704,6 +727,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "switch-to-buffer-other-window",
             spec: ArgSpec {
+                navigates: true,
                 prompts: &["Switch to buffer in other window: "],
                 completion: Some(|core, _| core.buffer_names(false)),
                 ..ArgSpec::default()
@@ -719,17 +743,24 @@ pub(crate) fn builtins() -> Vec<Command> {
         },
         Command {
             name: "previous-buffer",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.cycle_buffer(false),
         },
         Command {
             name: "next-buffer",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.cycle_buffer(true),
         },
         Command {
             name: "kill-buffer",
             spec: ArgSpec {
+                navigates: true,
                 prompts: &["Kill buffer: "],
                 completion: Some(|core, _| core.buffer_names(true)),
                 ..ArgSpec::default()
@@ -739,6 +770,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "agent-start",
             spec: ArgSpec {
+                navigates: true,
                 workspace: true,
                 prompts: &["Agent: "],
                 completion: Some(|core, _| core.agent_names()),
@@ -769,7 +801,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "agent-sessions-visit",
             spec: ArgSpec::default(),
-            handler: |ctx, _| ctx.sessions_visit(),
+            handler: |ctx, args| ctx.sessions_visit(&args),
         },
         Command {
             name: "agent-sessions-toggle",
@@ -838,7 +870,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "diff-quit",
             spec: ArgSpec::default(),
-            handler: |ctx, _| ctx.diff_quit(),
+            handler: |ctx, args| ctx.diff_quit(&args),
         },
         Command {
             name: "diff-next-change",
@@ -873,12 +905,12 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "diff-visit",
             spec: ArgSpec::default(),
-            handler: |ctx, _| ctx.diff_visit(),
+            handler: |ctx, args| ctx.diff_visit(args),
         },
         Command {
             name: "agent-sessions-quit",
             spec: ArgSpec::default(),
-            handler: |ctx, _| ctx.sessions_quit(),
+            handler: |ctx, args| ctx.sessions_quit(&args),
         },
         Command {
             name: "agent-send-input",
@@ -1007,6 +1039,7 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "vterm",
             spec: ArgSpec {
+                navigates: true,
                 workspace: true,
                 ..ArgSpec::default()
             },
@@ -1075,7 +1108,10 @@ pub(crate) fn builtins() -> Vec<Command> {
         },
         Command {
             name: "diff-buffer-with-file",
-            spec: ArgSpec::default(),
+            spec: ArgSpec {
+                navigates: true,
+                ..ArgSpec::default()
+            },
             handler: |ctx, _| ctx.diff_buffer_with_file(),
         },
         Command {

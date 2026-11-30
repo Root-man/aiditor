@@ -905,8 +905,9 @@ mod tests {
         cx.simulate_input("invalid-site-redirects-in-the-user-graphql-server");
         cx.simulate_keystrokes("enter");
         cx.simulate_input("changed");
-        cx.simulate_keystrokes("ctrl-x t l ctrl-x 3");
-        cx.simulate_resize(gpui::size(px(900.), px(600.)));
+        // Half of a 900px frame: the list takes the whole frame.
+        cx.simulate_keystrokes("ctrl-x t l");
+        cx.simulate_resize(gpui::size(px(450.), px(600.)));
         cx.run_until_parked();
         let snapshot = editor.read_with(cx, |e, _| e.core.text());
         let point = editor.read_with(cx, |e, _| e.core.point());
@@ -940,7 +941,7 @@ mod tests {
         }
         editor.read_with(cx, |e, _| {
             for window in &e.painted {
-                assert!((window.bounds.size.width - px(449.5)).abs() < px(10.));
+                assert!((window.bounds.size.width - px(450.)).abs() < px(10.));
                 assert_eq!(window.mode_line.text.as_ref(), "*Workspaces*");
                 assert!(window.mode_line_right.text.contains('/'));
                 assert!(
@@ -1059,7 +1060,7 @@ mod tests {
     ) {
         let _native = NativeTest::new(cx);
         let (editor, cx) = editor(cx, "body");
-        cx.simulate_keystrokes("ctrl-x 3 ctrl-x t l");
+        cx.simulate_keystrokes("ctrl-x t l");
         cx.run_until_parked();
         let height = editor.read_with(cx, |e, _| px(e.core.settings().mode_line_height()));
         cx.simulate_resize(gpui::size(px(720.), px(600.)));
@@ -1142,15 +1143,6 @@ mod tests {
             Some("Select a project or workspace row".into())
         );
         cx.simulate_keystrokes("n");
-        cx.run_until_parked();
-        assert_eq!(
-            cx.debug_bounds("echo-key-hints").unwrap().size.height,
-            height * 2.
-        );
-        cx.simulate_keystrokes("ctrl-x o");
-        cx.run_until_parked();
-        assert!(editor.update(cx, |e, _| e.core.frame().key_hints.is_empty()));
-        cx.simulate_keystrokes("ctrl-x o");
         cx.run_until_parked();
         assert_eq!(
             cx.debug_bounds("echo-key-hints").unwrap().size.height,

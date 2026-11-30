@@ -115,6 +115,7 @@ impl Buffers {
         self.add(Buffer {
             name: name.to_string(),
             workspace: self.workspace,
+            view: None,
             text: Rope::new(),
             kind: Kind::Text,
             file: None,
@@ -225,11 +226,10 @@ impl Buffers {
         self.find(name).filter(|&id| self.is_here(id))
     }
 
-    /// Buffer `id` belongs to the current workspace or to none.
+    /// Buffer `id` belongs to the current workspace or to none, and to no view.
     pub fn is_here(&self, id: BufferId) -> bool {
-        self.map[&id]
-            .workspace
-            .is_none_or(|w| Some(w) == self.workspace)
+        let buffer = &self.map[&id];
+        buffer.view.is_none() && buffer.workspace.is_none_or(|w| Some(w) == self.workspace)
     }
 
     /// The current workspace's buffer visiting `path`.
@@ -326,6 +326,8 @@ pub struct Buffer {
     pub name: String,
     /// The workspace that owns it; `None` only for the global `*Messages*`.
     pub workspace: Option<WorkspaceId>,
+    /// The temporary view that made it and kills it on exit; `None` for the workspace's own.
+    pub(crate) view: Option<crate::view::ViewId>,
     text: Rope,
     pub(crate) kind: Kind,
     /// The file it visits.

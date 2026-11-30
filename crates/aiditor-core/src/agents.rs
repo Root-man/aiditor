@@ -28,6 +28,8 @@ use crate::display::ModeLine;
 use crate::markdown;
 use crate::project::ProjectId;
 use crate::settings::FaceName;
+use crate::view::{ViewKind, all_windows_mut};
+use crate::workspace::Windows;
 use crate::{AgentId, AgentOp, Core, Ctx, Effect, Msg, Open, Request};
 
 mod asks;
@@ -910,11 +912,10 @@ impl Core {
         }
         let name = |id| self.buffers.get(id).map(|b| b.name.clone());
         let names = (name(source), name(old));
-        let inactive = (self.workspaces.iter_mut()).filter_map(|w| w.windows.as_mut());
-        for windows in std::iter::once(&mut self.windows).chain(inactive) {
-            for window in windows.windows_mut().filter(|w| w.buffer() == source) {
-                window.show(&mut self.buffers, buffer);
-            }
+        let windows =
+            all_windows_mut(&mut self.windows, &mut self.workspaces).flat_map(Windows::windows_mut);
+        for window in windows.filter(|w| w.buffer() == source) {
+            window.show(&mut self.buffers, buffer);
         }
         self.buffers.raise(buffer);
         self.kill_buffer(source);
@@ -1123,7 +1124,19 @@ impl Ctx<'_> {
                     Some((_, source)) if session.rollback => {
                         core.take_place(id, (source, buffer, log), &mut self.effects)
                     }
-                    Some((_, from)) if from == selected => core.switch_to(buffer),
+                    // Loaded from the sessions list: shown as its `RET` shows an open session
+                    // while the list is active, else as an outside event.
+                    Some((Some(_), from)) => {
+                        match from == selected && core.windows.kind == ViewKind::Sessions {
+                            true => core.close_view(),
+                            false => core.reveal(buffer),
+                        }
+                        core.switch_to(buffer);
+                    }
+                    Some((_, from)) if from == selected => {
+                        core.reveal(buffer);
+                        core.switch_to(buffer);
+                    }
                     _ => {}
                 }
                 core.echo(format!("{agent} session ready (modes: {modes})"));

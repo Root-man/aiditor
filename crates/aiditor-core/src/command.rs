@@ -29,6 +29,9 @@ pub struct ArgSpec {
     pub region: bool,
     /// Acts on the current workspace, so fails with `No workspace` in the lobby before asking.
     pub workspace: bool,
+    /// Shows another buffer or changes the window tree, so a temporary view refuses it before
+    /// asking.
+    pub navigates: bool,
     pub project: bool,
     pub unselected: bool,
     pub project_candidates: bool,

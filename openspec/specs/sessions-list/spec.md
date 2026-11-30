@@ -25,7 +25,7 @@ Lists the past agent sessions of the current workspace's project, from every reg
 - **THEN** the echo area shows `No agents enabled` and no sessions buffer is shown
 
 ### Requirement: The sessions buffer
-`agent-sessions` SHALL show, in the selected window, a buffer named `*Sessions*<<workspace>>`, made unique, read-only, owned by the current workspace, in `agent-sessions-mode`. A later `agent-sessions` in the same workspace SHALL reuse and rebuild that buffer. It SHALL have no header line: it SHALL start, for each agent in registry order that hasn't answered, with `Listing <agent>...` and for each agent whose answer is an error, with `<agent>: <error>` on one line, then a blank line when any such line was shown and a group follows, then the groups of session rows. When every agent answered and no session was listed, a `No sessions` line SHALL take the groups' place.
+`agent-sessions` SHALL open the sessions list, a temporary view (see `views`) whose one window shows a buffer named `*Sessions*<<workspace>>`, made unique, read-only, owned by the current workspace and by the view, in `agent-sessions-mode`. Running `agent-sessions` in the open list SHALL rebuild that buffer, and running it while the workspace's list is suspended SHALL make the list active again and rebuild it. It SHALL have no header line: it SHALL start, for each agent in registry order that hasn't answered, with `Listing <agent>...` and for each agent whose answer is an error, with `<agent>: <error>` on one line, then a blank line when any such line was shown and a group follows, then the groups of session rows. When every agent answered and no session was listed, a `No sessions` line SHALL take the groups' place.
 
 #### Scenario: Waiting for answers
 - **WHEN** `agent-sessions` runs with agents `claude` and `codex` registered and no answer yet
@@ -34,6 +34,11 @@ Lists the past agent sessions of the current workspace's project, from every reg
 #### Scenario: An error takes the place of the agent's rows
 - **WHEN** `codex` answers with an error `codex can't list sessions` and `claude` with one session
 - **THEN** the buffer shows `codex: codex can't list sessions`, a blank line and a group holding the `claude` session only
+
+#### Scenario: Full frame from a split
+- **GIVEN** the editing view has two windows
+- **WHEN** `agent-sessions` runs and `q` is typed
+- **THEN** the list took the whole frame, and the two windows are back as they were
 
 ### Requirement: Session rows
 Each row SHALL show four spaces; the first line of the session's title (or its session id when it has no title), at most 60 columns, a longer title cut to 59 and `…`; one space that, when the whole line fits in the window, widens so the line ends at the window's right edge, and otherwise stays one space; the agent's glyph and name, `✻ ` for `claude`, `◆ ` for `codex` and two spaces for any other agent, the name padded to the longest agent name among the listed sessions; two spaces; the session's time right-aligned in 10 columns; and, when any listed session is open in the editor, two spaces and the session's state right-aligned in the width of the longest listed state, blank for a session not open. `updatedAt` SHALL be read as RFC 3339 with `Z` or any numeric offset, with or without a fraction of a second, and taken in the local time zone. The time SHALL read `HH:MM` for a session in Today or Yesterday, the weekday's three-letter English name and `HH:MM` (`Wed 17:30`) in This week, `YYYY-MM-DD` in Older, and be blank when `updatedAt` is missing or unreadable. Within a group, rows SHALL be sorted by `updatedAt`, most recent first; sessions with a missing or unreadable time SHALL come last; sessions with equal times SHALL keep registry order and then the agent's order. A session SHALL be open in the editor while a session buffer exists for a session the same agent started or answered with the same session id, or is loading with that id. Its state SHALL be the first that applies of: `● exited` once its agent process exited or failed to start; `○ loading` before `session/load` answers; `○ starting` before `session/new` answers; `● awaiting permission` while a permission request is pending; `● awaiting answer` while a question that blocks the turn is pending; `● working` while a turn runs; `○ idle` otherwise. Sessions not open in the editor SHALL show no state.
@@ -81,15 +86,15 @@ Each answer to the latest request of an agent SHALL rebuild the buffer's text, k
 - **THEN** the buffer still shows `Listing claude...`, and the second request's answer shows its sessions
 
 ### Requirement: Moving, switching and quitting
-`n`, `C-n` and `<down>` SHALL move point to the next heading or session row and `p`, `C-p` and `<up>` to the previous one, staying on the last or first at the ends; with none they SHALL fail with `No sessions listed`. Point SHALL land, by a move or a rebuild, on a heading's name (column 2) or a row's title (column 4). Whenever point lands on the first heading or the first session row, by a move or a rebuild, the windows showing it SHALL show the buffer from its first line, so the lines above it are never out of reach. `RET` on the row of a session open in the editor SHALL show that session's buffer in the selected window, switching first to the workspace that owns it if it's another. `RET` on a row not open SHALL load its session with its agent into a new session buffer of the current workspace, shown once loaded; on a `○ loading` row it SHALL echo `Loading <agent> session...` and do nothing else; elsewhere, headings included, it SHALL fail with `Select a session row`. `q` SHALL kill the sessions buffer.
+`n`, `C-n` and `<down>` SHALL move point to the next heading or session row and `p`, `C-p` and `<up>` to the previous one, staying on the last or first at the ends; with none they SHALL fail with `No sessions listed`. Point SHALL land, by a move or a rebuild, on a heading's name (column 2) or a row's title (column 4). Whenever point lands on the first heading or the first session row, by a move or a rebuild, the windows showing it SHALL show the buffer from its first line, so the lines above it are never out of reach. `RET` on the row of a session open in the editor SHALL exit the list as commands that exit and then act do, then show that session's buffer in the restored selected window, switching first to the workspace that owns it if it's another. `RET` on a row not open SHALL load its session with its agent into a new session buffer of the current workspace, keeping the list active; once loaded, the session SHALL be shown as `RET` on an open row shows it when the list is still active, or as an outside event (see `views`) otherwise. On a `○ loading` row `RET` SHALL echo `Loading <agent> session...` and do nothing else; elsewhere, headings included, it SHALL fail with `Select a session row`. `q` and `C-g` SHALL exit the list, killing the sessions buffer.
 
 #### Scenario: RET on an open session
 - **WHEN** point is on the row of a session open in the editor and `RET` is pressed
-- **THEN** the selected window shows that session's buffer
+- **THEN** the list has exited and the restored selected window shows that session's buffer
 
 #### Scenario: RET on a session not open
 - **WHEN** point is on the `claude` row of session `c2`, which isn't open, and `RET` is pressed
-- **THEN** `claude` is spawned to load `c2` in the project's primary repo, the sessions buffer stays shown, the echo area shows `Loading claude session...`, and the `c2` row shows `○ loading` until the load answers, then `○ idle`
+- **THEN** `claude` is spawned to load `c2` in the project's primary repo, the sessions list stays active, the echo area shows `Loading claude session...`, and the `c2` row shows `○ loading` until the load answers; then the list exits and the selected window shows `c2`'s buffer
 
 #### Scenario: RET again while loading
 - **WHEN** `RET` is pressed on a `○ loading` row

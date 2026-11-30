@@ -98,7 +98,7 @@ Outside the minibuffer, `C-g` in a temporary view SHALL exit it as `q` does when
 - **THEN** the first deactivates the region and the second exits the view
 
 ### Requirement: Commands that exit and then act
-A temporary view's command that leads somewhere (switching workspace from the workspace list, showing a session from the sessions list, visiting the diff's file) SHALL exit the view first, asking about modified owned buffers, and act only once the exit completes. A buffer the act shows SHALL first stop being owned by the view, so the exit neither kills it nor asks about it.
+A temporary view's command that leads somewhere (switching workspace from the workspace list, showing a session from the sessions list, visiting the diff's file) SHALL exit the view first, asking about modified owned buffers, and act only once the exit completes. The exit SHALL neither ask about nor kill a buffer the act shows, which SHALL stop being owned by the view once the exit completes; a declined exit SHALL leave it owned.
 
 #### Scenario: Visiting a file the diff view opened
 - **GIVEN** the diff view visited `b.rs`, which has unsaved edits

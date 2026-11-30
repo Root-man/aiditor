@@ -3,9 +3,11 @@
 use crate::{
     Core, Ctx,
     buffer::{Buffer, BufferId, Decoration, FaceRef, Kind, Prop},
+    command::Args,
     display::{ModeLine, WindowDisplay},
     project::ProjectId,
     settings::FaceName,
+    view::ViewKind,
     workspace::WorkspaceId,
 };
 use std::path::PathBuf;
@@ -568,29 +570,26 @@ impl Ctx<'_> {
 }
 
 impl Core {
-    /// Opens or refreshes the current workspace's list, or the lobby's, in the selected window.
+    /// Opens or refreshes the current workspace's list view, or the lobby's list.
     pub(crate) fn list_workspaces(&mut self) -> Result<(), String> {
         let core = self;
         let current = core.workspace();
-        let found = core
-            .buffers
-            .recent()
-            .find(|(_, b)| b.major_mode == MODE && b.workspace == current)
-            .map(|(id, _)| id);
-        let selections: Vec<_> = found
-            .map(|id| {
-                let buffer = core.buffers.get(id).unwrap();
-                let Some(snapshot) = buffer.workspace_list() else {
-                    return Vec::new();
-                };
-                std::iter::once((core.windows.selected, &core.windows.window))
-                    .chain(core.windows.others.iter().map(|(&id, w)| (id, w)))
-                    .filter(|(_, w)| w.buffer() == id)
-                    .map(|(id, w)| (id, snapshot.selection(buffer, w.point(&core.buffers))))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let old = found.and_then(|id| core.buffers.get(id).unwrap().workspace_list());
+        let make = |core: &mut Core| core.buffers.create("*Workspaces*");
+        match current {
+            Some(_) => _ = core.open_view(ViewKind::Workspaces, make)?,
+            // The lobby's list never leaves its window, but never install over another buffer.
+            None if core.current().major_mode != MODE => {
+                let list = make(core);
+                core.buffers.get_mut(list).expect("just made").view = Some(core.windows.id);
+                core.switch_to(list);
+            }
+            None => {}
+        }
+        // The view's one window, or the lobby's.
+        let id = core.windows.window.buffer();
+        let old = core.buffers.get(id).unwrap().workspace_list();
+        let selection =
+            old.map(|s| s.selection(core.current(), core.windows.window.point(&core.buffers)));
         let folded = |row, default| {
             old.and_then(|snapshot| snapshot.entries().find(|e| e.row == Some(row)))
                 .map_or(default, |e| e.folded)
@@ -644,6 +643,7 @@ impl Core {
                     .recent()
                     .filter(|(id, b)| {
                         b.workspace == Some(workspace.id)
+                            && b.view.is_none()
                             && (b.file.is_some()
                                 || b.terminal().is_some()
                                 || core.session_of(*id).is_some())
@@ -706,7 +706,6 @@ impl Core {
             }
             entries.push(project_entry);
         }
-        let id = found.unwrap_or_else(|| core.buffers.create("*Workspaces*"));
         let buffer = core.buffers.get_mut(id).expect("list buffer is live");
         buffer.major_mode = MODE;
         buffer.read_only = true;
@@ -729,31 +728,10 @@ impl Core {
             }
             None => 0,
         };
-        let selected_preserved = selections
-            .iter()
-            .any(|(id, _)| *id == core.windows.selected);
         let snapshot = buffer.workspace_list().expect("list has a snapshot");
-        let points: Vec<_> = selections
-            .into_iter()
-            .map(|(id, (targets, col))| {
-                (id, snapshot.point(buffer, &targets, col).unwrap_or(point))
-            })
-            .collect();
-        core.switch_to(id);
-        for (id, point) in points {
-            let window = if id == core.windows.selected {
-                &core.windows.window
-            } else if let Some(window) = core.windows.others.get(&id) {
-                window
-            } else {
-                // Gone with the diff view the switch quit.
-                continue;
-            };
-            window.set_point(&mut core.buffers, point)?;
-        }
-        if !selected_preserved {
-            core.windows.window.set_point(&mut core.buffers, point)?;
-        }
+        let point = (selection.and_then(|(targets, col)| snapshot.point(buffer, &targets, col)))
+            .unwrap_or(point);
+        core.windows.window.set_point(&mut core.buffers, point)?;
         Ok(())
     }
 }
@@ -822,7 +800,7 @@ impl Ctx<'_> {
         self.goto(point)
     }
 
-    pub(crate) fn workspace_list_visit(&mut self) -> Result<(), String> {
+    pub(crate) fn workspace_list_visit(&mut self, args: Args) -> Result<(), String> {
         let rows = self.workspace_list_rows()?;
         let line = self.core.current().line_col(self.core.point())?.0;
         let id = rows
@@ -835,26 +813,25 @@ impl Ctx<'_> {
                 if !self.core.workspaces.iter().any(|w| w.id == id) {
                     return Err("No such workspace".into());
                 }
-                self.workspace_list_quit()?;
-                self.core.switch_workspace(id)
+                if self.exit_view("workspace-list-visit", &args, None)? {
+                    self.core.switch_workspace(id)?;
+                }
+                Ok(())
             }
             Row::Project(id) => {
                 self.core.project_at(id)?;
-                self.workspace_list_quit()?;
-                self.core.switch_project(id)
+                if self.exit_view("workspace-list-visit", &args, None)? {
+                    self.core.switch_project(id)?;
+                }
+                Ok(())
             }
         }
     }
 
-    pub(crate) fn workspace_list_quit(&mut self) -> Result<(), String> {
+    /// Exits the list; the lobby's stays.
+    pub(crate) fn workspace_list_quit(&mut self, args: &Args) -> Result<(), String> {
         self.workspace_list_rows()?;
-        // The lobby has nothing to go back to.
-        if self.core.workspace().is_none() {
-            return Ok(());
-        }
-        let id = self.core.windows.window.buffer();
-        self.core.kill_buffer(id);
-        Ok(())
+        self.exit_view("workspace-list-quit", args, None).map(drop)
     }
 }
 
@@ -1090,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn resize_refits_the_same_snapshot_and_unequal_windows_independently() {
+    fn resize_refits_the_same_snapshot() {
         let mut h = workspaces();
         let current = h.core.workspace().unwrap();
         h.core
@@ -1103,9 +1080,10 @@ mod tests {
         let text = h.text();
         let point = h.point();
         let rows = h.core.current().workspace_rows().to_vec();
-        let list = h.core.windows.window.buffer();
+        let (view, messages) = (h.core.windows.id, h.core.messages());
+        h.core.reveal(messages);
         h.open("later");
-        h.core.switch_to(list);
+        h.core.activate_view(view);
         let wide = h.frame(1440., 900.).windows.remove(0);
         assert!(drawn(&wide.mode_line.left).contains("2 projects, 3 workspaces"));
         assert!(
@@ -1114,8 +1092,8 @@ mod tests {
                 .iter()
                 .any(|l| drawn(&l.spans).contains("1 buffer"))
         );
-        h.keys("C-x 3");
-        let half = h.frame(900., 600.).windows.remove(0);
+        // Half of a 900px frame.
+        let half = h.frame(450., 600.).windows.remove(0);
         let (line, col) = half.display.cursor.unwrap();
         assert_eq!(col, 6);
         assert!(
@@ -1134,30 +1112,6 @@ mod tests {
                 .iter()
                 .any(|s| s.text.starts_with("* ") && s.face.bold)
         );
-        h.keys("C-x 3");
-        let unequal = h.frame(900., 600.);
-        let names: Vec<_> = unequal
-            .windows
-            .iter()
-            .map(|w| {
-                let line = w
-                    .display
-                    .lines
-                    .iter()
-                    .find(|l| {
-                        l.number
-                            == rows
-                                .iter()
-                                .find(|(_, r)| *r == Row::Workspace(current))
-                                .unwrap()
-                                .0
-                    })
-                    .unwrap();
-                drawn(&line.spans)
-            })
-            .collect();
-        assert!(names[0].chars().count() < names[2].chars().count());
-        h.keys("C-x 1");
         let restored = h.frame(1440., 900.).windows.remove(0);
         assert_eq!(restored.display.lines, wide.display.lines);
         assert_eq!(h.text(), text);
@@ -1190,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_keeps_each_windows_row_identity_and_falls_back_to_visible_owners() {
+    fn refresh_keeps_the_row_identity_and_falls_back_to_visible_owners() {
         let mut h = workspaces();
         let current = h.core.workspace().unwrap();
         let a = h.core.workspaces[0].id;
@@ -1207,7 +1161,6 @@ mod tests {
         assert_eq!(row(&h), Row::Workspace(a));
         assert!(h.core.current().line_col(h.point()).unwrap().0 > old_line);
         select(&mut h, Row::Workspace(current));
-        h.keys("C-x 2");
         let buffer_line = h
             .core
             .current()
@@ -1224,15 +1177,10 @@ mod tests {
             .set_point(&mut h.core.buffers, point)
             .unwrap();
         h.frame(1440., 140.);
-        h.keys("C-x o");
-        select(&mut h, Row::Workspace(a));
-        let list = h.core.windows.window.buffer();
+        let messages = h.core.messages();
+        h.core.reveal(messages);
         h.open("before-notes.txt");
-        h.core.switch_to(list);
-        select(&mut h, Row::Workspace(a));
         h.keys("M-x workspace-list RET");
-        assert_eq!(row(&h), Row::Workspace(a));
-        h.keys("C-x o");
         let (line, col) = h.core.current().line_col(h.point()).unwrap();
         assert_eq!(col, 8);
         assert!(
@@ -1243,32 +1191,15 @@ mod tests {
                 .to_string()
                 .contains("notes.txt")
         );
-        let before = h
-            .frame(1440., 140.)
-            .windows
-            .iter()
-            .find(|w| w.selected)
-            .unwrap()
-            .display
-            .lines[0]
-            .number;
+        let top = |h: &mut Harness| h.frame(1440., 140.).windows[0].display.lines[0].number;
+        let before = top(&mut h);
         h.keys("g");
-        let after = h
-            .frame(1440., 140.)
-            .windows
-            .iter()
-            .find(|w| w.selected)
-            .unwrap()
-            .display
-            .lines[0]
-            .number;
-        assert_eq!(after, before);
+        assert_eq!(top(&mut h), before);
         h.core.kill_buffer(notes);
         h.keys("g");
         assert_eq!(row(&h), Row::Workspace(current));
         assert_eq!(h.core.current().line_col(h.point()).unwrap().1, 6);
-        h.keys("C-x o");
-        assert_eq!(row(&h), Row::Workspace(a));
+        select(&mut h, Row::Workspace(a));
         h.core.kill_workspace(a).unwrap();
         h.keys("g");
         assert_eq!(row(&h), Row::Project(project));
@@ -1365,13 +1296,9 @@ mod tests {
     fn echo_hints_follow_selection_and_yield_to_messages_and_prompts() {
         use std::time::Duration;
         let mut h = workspaces();
-        h.keys("C-x 3 C-x t l");
+        h.keys("C-x t l");
         assert_eq!(h.core.frame().key_hints, shown(LIST));
         assert!(h.text().starts_with("▾ p "));
-        h.keys("C-x o");
-        assert!(h.core.frame().key_hints.is_empty());
-        h.keys("C-x o");
-        assert_eq!(h.core.frame().key_hints, shown(LIST));
         let at = h.core.current().char_idx(3, 0).unwrap();
         h.core
             .windows
@@ -1412,9 +1339,10 @@ mod tests {
         assert_eq!(row(&h), Row::Workspace(current));
         assert_eq!(h.point(), point);
         assert_eq!(contents(&h)[2], "▸ * b 1 buffer");
-        let list = h.core.windows.window.buffer();
+        let (view, messages) = (h.core.windows.id, h.core.messages());
+        h.core.reveal(messages);
         h.open("later");
-        h.core.switch_to(list);
+        h.core.activate_view(view);
         h.keys("TAB");
         assert_eq!(h.text(), original);
         h.keys("p TAB");
@@ -1517,46 +1445,6 @@ mod tests {
                         .any(|s| s.text.trim() == marker && s.face.fg == fg)
                 );
             }
-        }
-    }
-
-    #[test]
-    fn tab_redraws_the_shared_list_in_splits_and_keeps_the_selected_name() {
-        let mut h = workspaces();
-        let current = h.core.workspace().unwrap();
-        h.keys("C-x t l C-x 2 TAB");
-        assert_eq!(row(&h), Row::Workspace(current));
-        assert_eq!(h.core.current().line_col(h.point()).unwrap().1, 6);
-        let frame = h.frame(1440., 900.);
-        assert_eq!(frame.windows.len(), 2);
-        for window in &frame.windows {
-            assert!(window.display.lines.iter().any(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.text.as_str())
-                    .collect::<String>()
-                    .starts_with("  ▸ * b")
-            }));
-            assert!(window.display.lines.iter().any(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.text.as_str())
-                    .collect::<String>()
-                    .starts_with("  ▸   c")
-            }));
-            assert!(window.display.mode_line.text().ends_with("/5"));
-        }
-        h.keys("TAB");
-        assert_eq!(row(&h), Row::Workspace(current));
-        for window in h.frame(1440., 900.).windows {
-            assert!(window.display.lines.iter().any(|l| {
-                l.spans
-                    .iter()
-                    .map(|s| s.text.as_str())
-                    .collect::<String>()
-                    .trim()
-                    == "notes.txt"
-            }));
         }
     }
 
@@ -2069,6 +1957,12 @@ mod tests {
         assert_eq!((h.text(), h.point()), ("target".into(), point));
         h.core.switch_workspace(b).unwrap();
         assert_eq!(h.core.current().name, "notes.txt");
+        assert_eq!(
+            h.core.windows.kind,
+            ViewKind::Editing,
+            "b's list has exited"
+        );
+        assert!(h.core.buffers.find("*Workspaces*").is_none());
     }
 
     #[test]
@@ -2105,12 +1999,23 @@ mod tests {
 
     #[test]
     fn dismissing_returns_to_ordinary_editing_with_text_and_splits_intact() {
-        for quit in ["q", "C-g", "RET", "C-x k RET"] {
+        for quit in ["q", "C-g", "RET"] {
             let mut h = Harness::new(&[]);
-            h.keys("body C-x 2 M-x workspace-list RET");
+            h.keys("body C-x 2 C-x 2");
+            let before = (
+                format!("{:?}", h.core.windows.tree),
+                h.core.windows.selected,
+            );
+            h.keys("M-x workspace-list RET");
+            assert!(h.core.windows.others.is_empty(), "the list takes the frame");
             h.keys(quit);
+            assert!(h.core.buffers.find("*Workspaces*").is_none(), "{quit}");
             assert_eq!(h.text(), "body");
-            assert_eq!(h.core.windows.tree.leaves().len(), 2);
+            let after = (
+                format!("{:?}", h.core.windows.tree),
+                h.core.windows.selected,
+            );
+            assert_eq!(after, before, "{quit}");
             h.keys("npq");
             assert_eq!(h.text(), "bodynpq");
             h.keys("C-x t l");
@@ -2125,12 +2030,17 @@ mod tests {
         let b = h.core.workspace().unwrap();
         h.keys("C-x t l");
         let list = h.core.windows.window.buffer();
-        h.keys("C-x t o");
+        // The workspace `kill_workspace` goes to.
+        let at = h.core.workspaces.iter().position(|w| w.id == b).unwrap();
+        let other = (h.core.workspaces.get(at + 1)).unwrap_or(&h.core.workspaces[at - 1]);
+        h.core.switch_workspace(other.id).unwrap();
         h.keys("C-x t l");
         let other_list = h.core.windows.window.buffer();
         assert_eq!(h.core.current().name, "*Workspaces*<2>");
         h.core.switch_workspace(b).unwrap();
         assert_eq!(h.core.windows.window.buffer(), list);
+        let messages = h.core.messages();
+        h.core.reveal(messages);
         h.open("added.txt");
         h.keys("C-x t l");
         assert_eq!(h.core.windows.window.buffer(), list);

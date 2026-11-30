@@ -84,11 +84,16 @@ A request for a live terminal SHALL open each of its files in that terminal's wo
 - **THEN** the client gets code 1 with the read error
 
 ### Requirement: Where the files show
-Once every file is open, the first SHALL be shown in the workspace's window showing the terminal, selected when the workspace is current, or else in its selected window. A file with a line, and optionally a column, both from 1, SHALL have point there. When the terminal's workspace isn't current, the echo area SHALL say that an edit waits there.
+Once every file is open, the terminal's workspace SHALL make its editing view active, suspending a temporary view as `views` says, and the first file SHALL be shown in that view's window showing the terminal, selected when the workspace is current, or else in its selected window. A file with a line, and optionally a column, both from 1, SHALL have point there. When the terminal's workspace isn't current, the echo area SHALL say that an edit waits there.
 
 #### Scenario: Another workspace
 - **WHEN** a client's terminal belongs to a workspace that isn't current
 - **THEN** the current windows don't change and the echo area names the file and the workspace
+
+#### Scenario: Over a temporary view
+- **GIVEN** the current workspace shows the diff view and its editing view has a window on the client's terminal
+- **WHEN** a request for that terminal opens `COMMIT_EDITMSG`
+- **THEN** the editing view is active, its terminal window shows `COMMIT_EDITMSG` selected, and the diff view is suspended
 
 ### Requirement: Finishing an edit
 `server-edit`, bound to `C-c C-c` and `C-x #` in `server-edit`, SHALL finish the current buffer's edit. A modified buffer SHALL be saved first, and the edit finishes only once that save succeeds; a failed save SHALL leave the edit waiting. A finished buffer SHALL lose `server-edit`. When every file of a client is finished, the client SHALL get code 0.

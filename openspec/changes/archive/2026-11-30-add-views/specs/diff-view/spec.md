@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The view replaces and restores the workspace's layout
-`diff-status` SHALL open the diff view, a temporary view (see `views`), with two side-by-side windows: the workspace's changed-file list on the left, about a third of the frame wide and selected, and a window on the right that shows no buffer of the editing view until a file's diff is shown there. Exiting the view (`q` in the list, `C-c q` in either window, `C-g`) SHALL exit it as a temporary view exits, killing the list, the buffers holding an index text or why a file has no diff, and the file buffers the view visited; file buffers that were open before SHALL stay. Running `diff-status` while the view is open SHALL select the list's window; while it is suspended, it SHALL make it active again. The command SHALL refuse in the minibuffer and in the lobby.
+`diff-status` SHALL open the diff view, a temporary view (see `views`), with two side-by-side windows: the workspace's changed-file list on the left, about a third of the frame wide and selected, and a window on the right that shows no buffer of the editing view until a file's diff is shown there. Exiting the view (`q` in the list, `C-c q` in either window, `C-g`) SHALL exit it as a temporary view exits, killing the list, the buffers holding an index text or why a file has no diff, and the file buffers the view visited; file buffers that were open before SHALL stay. Running `diff-status` while the view is open SHALL select the list's window; while it is suspended, it SHALL make it active again. `diff-status` over a revisions diff, and `diff-revisions` over a status diff, SHALL replace the list inside the same view rather than exit it. The command SHALL refuse in the minibuffer and in the lobby.
 
 #### Scenario: Whatever the layout was
 - **GIVEN** a workspace split into three windows
@@ -18,6 +18,11 @@
 - **GIVEN** the view is open with the right window selected
 - **WHEN** `diff-status` runs again
 - **THEN** the list's window is selected and the layout is unchanged
+
+#### Scenario: The other diff replaces the list
+- **GIVEN** the view shows the status diff
+- **WHEN** `diff-revisions` runs and is answered
+- **THEN** the same view shows the revisions list in the list's window, the status list is gone and nothing was asked about modified files
 
 ### Requirement: One mode line under both windows
 The list's window SHALL draw no mode line, and the diff window's mode line SHALL span from the list's left edge to its own right edge, drawn active while either window is selected.

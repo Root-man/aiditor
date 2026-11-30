@@ -44,6 +44,8 @@ The approved designs are in [docs/design](docs/design), exported from the [aidit
 
 Frames 2, 5, 6b, 7, 10 and 11 still draw the older workspace modeline and mode lines without `│` separators; frames 1 and 9 are the reference for those. Frames 6d, 6e, 6f and 6g still draw a prompt's and a message's time at the right of its first line; frame 6 is the reference: small, on the blank line under the block.
 
+Frame 13c no longer matches: the workspace list is a temporary view and takes the whole frame, so it is never beside a file; its narrow layout still applies to a narrow frame.
+
 Frames 7 and 8 stay open until the monospace session has been used. Don't build from them before "Decide: rich session and dashboard direction" settles them. Frame 12 lists 30 faces; `docs/editor.md` adds the rest and the changed `annotation`.
 
 ## GitHub

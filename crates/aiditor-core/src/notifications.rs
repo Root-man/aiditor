@@ -29,12 +29,11 @@ impl Ctx<'_> {
         else {
             return;
         };
-        core.close_minibuffer();
-        if let Some(workspace) = workspace.filter(|&w| core.workspace() != Some(w))
-            && core.switch_workspace(workspace).is_err()
-        {
+        if workspace.is_some_and(|w| !core.workspaces.iter().any(|l| l.id == w)) {
             return;
         }
+        core.close_minibuffer();
+        core.reveal(id);
         core.switch_to(id);
     }
 }
@@ -42,6 +41,7 @@ impl Ctx<'_> {
 #[cfg(test)]
 mod tests {
     use crate::harness::Harness;
+    use crate::view::ViewKind;
     use crate::{Effect, Msg};
 
     #[test]
@@ -98,5 +98,23 @@ mod tests {
             assert_eq!(h.core.workspace(), Some(two));
             assert_eq!(h.core.windows.window.buffer(), shown);
         }
+    }
+
+    #[test]
+    fn over_a_temporary_view_the_editing_view_shows_the_buffer() {
+        let mut h = Harness::new(&[("a.txt", "a")]);
+        h.open("a.txt");
+        let (one, a) = (h.core.workspace().unwrap(), h.core.windows.window.buffer());
+        let list = |core: &mut crate::Core| core.buffers.create("*List*");
+        h.core.open_view(ViewKind::Diff, list).unwrap();
+        h.new_workspace("two", "home");
+        h.send(Msg::NotificationClicked {
+            tag: a.number().to_string(),
+        });
+        assert_eq!(h.core.workspace(), Some(one));
+        assert_eq!(h.core.windows.kind, ViewKind::Editing);
+        assert_eq!(h.core.windows.window.buffer(), a);
+        let current = h.core.current_workspace().unwrap();
+        assert!(current.views.iter().any(|v| v.kind == ViewKind::Diff));
     }
 }
