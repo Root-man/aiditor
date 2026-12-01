@@ -33,4 +33,4 @@ Each finding keeps its scan row number. #1 lands its tests; the others change no
 
 ## 7. Integration
 
-- [ ] 7.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on macOS; record this scan and each row's outcome in `docs/refactoring-opportunities.md`, as the earlier scans are recorded, and verify the record names all 10 rows.
+- [x] 7.1 Run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on macOS; record this scan and each row's outcome in `docs/refactoring-opportunities.md`, as the earlier scans are recorded, and verify the record names all 10 rows.

@@ -217,4 +217,6 @@ A scan of the whole repo found 10 problems, fixed as the `fix-2026-11-23-refacto
 
 Run on Linux: `cargo fmt --check` and `cargo clippy --workspace --all-targets -- -D warnings` clean; `cargo test --workspace` passes (core 1,144, services lib 154, frontend 64). `attachment_picker_keeps_the_session_visible_and_control_return_inserts_a_chip` failed once under the workspace run's load and passed alone and in the frontend run.
 
-Not checked: macOS, and the block, beam and hollow cursors drawn in the app (#10).
+On macOS, CI's `macos-latest` job ran fmt, clippy and the tests after the rebase onto #555, and passed.
+
+Not checked: the block, beam and hollow cursors drawn in the app (#10).
