@@ -29,7 +29,7 @@ Each finding keeps its scan row number. #1 lands its tests; the others change no
 ## 6. Frontend (#7, #10, D8)
 
 - [x] 6.1 Delete the `row` closure in `Editor::render` so `line` uses the free `row`. Verify the frontend tests pass (`cargo test -p aiditor`).
-- [ ] 6.2 Add `cursor_run` and use it for the text cursor and the terminal cursor in `prepaint`. Then move the terminal block into `terminal_paint` returning `TerminalPaint`, or leave it inline if it needs more than seven parameters. Verify the `terminal_cells_sit_on_the_grid`, cursor and session paint tests pass, and run the app on macOS with a terminal and a file buffer to check the block, beam and hollow cursors draw as before.
+- [x] 6.2 Add `cursor_run` and use it for the text cursor and the terminal cursor in `prepaint`. Then move the terminal block into `terminal_paint` returning `TerminalPaint`, or leave it inline if it needs more than seven parameters. Verify the `terminal_cells_sit_on_the_grid`, cursor and session paint tests pass, and run the app on macOS with a terminal and a file buffer to check the block, beam and hollow cursors draw as before.
 
 ## 7. Integration
 

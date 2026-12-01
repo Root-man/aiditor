@@ -219,4 +219,4 @@ Run on Linux: `cargo fmt --check` and `cargo clippy --workspace --all-targets --
 
 On macOS, CI's `macos-latest` job ran fmt, clippy and the tests after the rebase onto #555, and passed.
 
-Not checked: the block, beam and hollow cursors drawn in the app (#10).
+Checked by hand on macOS: with a terminal and a file buffer open, the block, beam and hollow cursors draw as before (#10).
