@@ -63,6 +63,10 @@ Some(
                 "switch-to-buffer",
             ),
             (
+                "d",
+                "+diff-prefix",
+            ),
+            (
                 "k",
                 "kill-buffer",
             ),

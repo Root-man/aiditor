@@ -491,6 +491,22 @@ mod tests {
     }
 
     #[test]
+    fn c_x_d_hint_lists_the_diff_commands() {
+        let mut h = Harness::new(&[]);
+        h.keys("C-x d").advance(1000 * MS);
+        let entries = h.core.hint().unwrap().entries;
+        let expected = [
+            ("d", "diff-status"),
+            ("r", "diff-revisions"),
+            ("f", "diff-buffer-with-file"),
+        ];
+        for entry in expected {
+            let entry = (entry.0.to_string(), entry.1.to_string());
+            assert!(entries.contains(&entry), "{entry:?}: {entries:?}");
+        }
+    }
+
+    #[test]
     fn bad_prefixes_are_reported_and_false_unbinds() {
         let user = "[global]\n\"C-c q\" = \"no-such-prefix\"\n\"C-c l\" = \"loop\"\n\"C-x u\" = false\n[loop]\n\"l\" = \"loop\"";
         let mut h = Harness::new(&[("keymap.toml", user)]);

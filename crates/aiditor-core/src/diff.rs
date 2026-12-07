@@ -1940,7 +1940,8 @@ mod tests {
             h.core.buffers.find_here("*Diff*<main>").is_none(),
             "the list is killed"
         );
-        h.call("diff-status", Args::default());
+        h.keys("C-x d d");
+        assert_eq!(shown(&h)[0].1, "*Diff*<main>", "C-x d d opens it");
         h.keys("q");
         assert_eq!(shown(&h), before, "q in the list quits");
     }
