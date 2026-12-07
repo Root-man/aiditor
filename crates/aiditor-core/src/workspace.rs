@@ -300,6 +300,22 @@ impl Core {
         self.switch_workspace(self.workspaces[to].id)
     }
 
+    /// Shows the workspace `n` right of the current one in the workspace modeline (creation
+    /// order); left of it when negative. Fails past either end.
+    pub(crate) fn move_workspace(&mut self, n: i64) -> Result<(), String> {
+        let current = self.workspace().ok_or("No workspace")?;
+        let at = (self.workspaces.iter().position(|w| w.id == current)).expect("current is live");
+        let to = (at as i64).saturating_add(n);
+        match usize::try_from(to)
+            .ok()
+            .and_then(|to| self.workspaces.get(to))
+        {
+            Some(w) => self.switch_workspace(w.id),
+            None if n < 0 => Err("No workspace to the left".into()),
+            None => Err("No workspace to the right".into()),
+        }
+    }
+
     pub(crate) fn rename_workspace(&mut self, name: &str) -> Result<(), String> {
         if name.trim().is_empty() {
             return Err("Empty workspace name".into());
@@ -955,6 +971,43 @@ mod tests {
     }
 
     #[test]
+    fn left_and_right_stop_at_the_ends_and_take_a_count() {
+        let mut h = projects();
+        let launch = names(&h)[0].to_string();
+        h.keys("C-x t <right>");
+        assert_eq!(
+            h.core.message(),
+            Some("No workspace to the right"),
+            "sole workspace"
+        );
+        h.keys("C-x t <left>");
+        assert_eq!(
+            h.core.message(),
+            Some("No workspace to the left"),
+            "sole workspace"
+        );
+        h.keys("C-x t 2 one RET RET C-x t 2 two RET RET C-x t <right>");
+        assert_eq!(h.core.message(), Some("No workspace to the right"));
+        assert_eq!(current(&h).0, "two", "no wrap");
+        h.keys("C-x t <left>");
+        assert_eq!(current(&h).0, "one");
+        h.keys("C-x t <left> C-x t <left>");
+        assert_eq!(h.core.message(), Some("No workspace to the left"));
+        assert_eq!(current(&h).0, launch);
+        h.keys("C-x t <right>");
+        assert_eq!(current(&h).0, "one");
+        h.keys("C-x t <left>");
+        assert_eq!(current(&h).0, launch, "right then left comes back");
+        h.keys("C-u 2 C-x t <right>");
+        assert_eq!(current(&h).0, "two");
+        h.keys("C-u 3 C-x t <left>");
+        assert_eq!(h.core.message(), Some("No workspace to the left"));
+        assert_eq!(current(&h).0, "two", "a count past the end changes nothing");
+        h.keys("C-u - 1 C-x t <right>");
+        assert_eq!(current(&h).0, "one", "negative goes the other way");
+    }
+
+    #[test]
     fn rename_refuses_empty_and_taken_names() {
         let mut h = projects();
         h.keys("C-x t 2 one RET RET C-x t r work RET");
@@ -1208,6 +1261,8 @@ mod tests {
             "workspace-switch",
             "workspace-next",
             "workspace-previous",
+            "workspace-left",
+            "workspace-right",
             "workspace-rename",
             "workspace-kill",
             "workspace-list",
@@ -1287,6 +1342,8 @@ mod tests {
             "workspace-switch",
             "workspace-next",
             "workspace-previous",
+            "workspace-left",
+            "workspace-right",
             "workspace-rename",
             "workspace-kill",
             "workspace-kill-current",

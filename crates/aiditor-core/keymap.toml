@@ -104,6 +104,8 @@
 "RET" = "workspace-switch"
 "o" = "workspace-next"
 "O" = "workspace-previous"
+"<left>" = "workspace-left"
+"<right>" = "workspace-right"
 "r" = "workspace-rename"
 "0" = "workspace-kill-current"
 "k" = "workspace-kill"
