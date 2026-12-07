@@ -18,6 +18,7 @@
 "C-x p" = "project-prefix"
 "C-x t" = "workspace-prefix"
 "C-x a" = "agent-prefix"
+"C-x d" = "diff-prefix"
 "C-g" = "keyboard-quit"
 "M-x" = "execute-extended-command"
 "C-u" = "universal-argument"
@@ -118,6 +119,12 @@
 "r" = "agent-rollback-session"
 "m" = "agent-select-model"
 "e" = "agent-select-effort"
+
+# Commands that open a diff.
+[diff-prefix]
+"d" = "diff-status"
+"r" = "diff-revisions"
+"f" = "diff-buffer-with-file"
 
 [workspace-list-mode]
 "g" = "workspace-list"
