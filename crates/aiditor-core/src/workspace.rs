@@ -306,7 +306,10 @@ impl Core {
         let current = self.workspace().ok_or("No workspace")?;
         let at = (self.workspaces.iter().position(|w| w.id == current)).expect("current is live");
         let to = (at as i64).saturating_add(n);
-        match usize::try_from(to).ok().and_then(|to| self.workspaces.get(to)) {
+        match usize::try_from(to)
+            .ok()
+            .and_then(|to| self.workspaces.get(to))
+        {
             Some(w) => self.switch_workspace(w.id),
             None if n < 0 => Err("No workspace to the left".into()),
             None => Err("No workspace to the right".into()),
@@ -972,9 +975,17 @@ mod tests {
         let mut h = projects();
         let launch = names(&h)[0].to_string();
         h.keys("C-x t <right>");
-        assert_eq!(h.core.message(), Some("No workspace to the right"), "sole workspace");
+        assert_eq!(
+            h.core.message(),
+            Some("No workspace to the right"),
+            "sole workspace"
+        );
         h.keys("C-x t <left>");
-        assert_eq!(h.core.message(), Some("No workspace to the left"), "sole workspace");
+        assert_eq!(
+            h.core.message(),
+            Some("No workspace to the left"),
+            "sole workspace"
+        );
         h.keys("C-x t 2 one RET RET C-x t 2 two RET RET C-x t <right>");
         assert_eq!(h.core.message(), Some("No workspace to the right"));
         assert_eq!(current(&h).0, "two", "no wrap");
