@@ -501,6 +501,22 @@ pub(crate) fn builtins() -> Vec<Command> {
             handler: |ctx, args| ctx.core.cycle_workspace(args.count().saturating_neg()),
         },
         Command {
+            name: "workspace-left",
+            spec: ArgSpec {
+                workspace: true,
+                ..ArgSpec::default()
+            },
+            handler: |ctx, args| ctx.core.move_workspace(args.count().saturating_neg()),
+        },
+        Command {
+            name: "workspace-right",
+            spec: ArgSpec {
+                workspace: true,
+                ..ArgSpec::default()
+            },
+            handler: |ctx, args| ctx.core.move_workspace(args.count()),
+        },
+        Command {
             name: "workspace-rename",
             spec: ArgSpec {
                 workspace: true,

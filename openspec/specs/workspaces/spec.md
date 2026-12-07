@@ -132,11 +132,11 @@ A file or folder named on the command line SHALL be bound to the first saved pro
 - **THEN** the workspace is bound to `app` and no ad-hoc project is made
 
 ### Requirement: Workspace commands are keys and M-x commands
-The editor SHALL provide `workspace-new`, `workspace-switch`, `workspace-next`, `workspace-previous`, `workspace-rename`, `workspace-kill`, `workspace-kill-current` and `workspace-list`, each runnable through `M-x` and bound under the `C-x t` prefix.
+The editor SHALL provide `workspace-new`, `workspace-switch`, `workspace-next`, `workspace-previous`, `workspace-left`, `workspace-right`, `workspace-rename`, `workspace-kill`, `workspace-kill-current` and `workspace-list`, each runnable through `M-x` and bound under the `C-x t` prefix.
 
 #### Scenario: Keys
 - **WHEN** `C-x t` is pressed and the prefix hint shows
-- **THEN** it lists a key for each of the eight workspace commands
+- **THEN** it lists a key for each of the ten workspace commands
 
 ### Requirement: New workspace prompts for a project
 `workspace-new` (`C-x t 2`) SHALL prompt `New workspace for project: `, completing over the projects' names with the active workspace's project selected initially, then `Workspace name: `, and make a new current workspace bound to the chosen project. Pressing `RET` without changing the initial project selection SHALL choose the active workspace's actual project, including when another project has the same display name. The user SHALL still be able to select a different project. A blank name SHALL name the workspace after the project, with `<2>`, `<3>` appended while another workspace has that name; a name another workspace has SHALL fail with `Workspace <name> already exists`. A name no project has SHALL fail with `No project named <name>`. A failure SHALL change nothing.
@@ -193,6 +193,34 @@ The editor SHALL provide `workspace-new`, `workspace-switch`, `workspace-next`, 
 #### Scenario: A count
 - **WHEN** workspaces `a`, `b`, `c` exist, `a` is current, and `C-u 2 C-x t o` is typed
 - **THEN** `c` is current
+
+### Requirement: Left and right workspace
+`workspace-left` (`C-x t <left>`) SHALL show the workspace left of the current one in the workspace modeline, which is creation order, and `workspace-right` (`C-x t <right>`) the one to its right. Neither SHALL wrap: when no workspace is left of the current one, `workspace-left` SHALL fail with `No workspace to the left`, and when none is to its right, `workspace-right` SHALL fail with `No workspace to the right`. A prefix argument SHALL move that many, the other way when negative; a count that goes past an end SHALL fail with that end's message. A failure SHALL change nothing.
+
+#### Scenario: Moving right
+- **GIVEN** workspaces `a`, `b`, `c` exist in that order and `a` is current
+- **WHEN** `C-x t <right>` is typed
+- **THEN** `b` is current, and `C-x t <left>` makes `a` current again
+
+#### Scenario: Stopping at the right end
+- **GIVEN** workspaces `a`, `b`, `c` exist in that order and `c` is current
+- **WHEN** `C-x t <right>` is typed
+- **THEN** `c` is still current and the echo area says `No workspace to the right`
+
+#### Scenario: Stopping at the left end
+- **GIVEN** workspaces `a`, `b`, `c` exist in that order and `a` is current
+- **WHEN** `C-x t <left>` is typed
+- **THEN** `a` is still current and the echo area says `No workspace to the left`
+
+#### Scenario: A single workspace
+- **GIVEN** one workspace exists
+- **WHEN** `C-x t <left>` or `C-x t <right>` is typed
+- **THEN** it stays current and the echo area says that direction's message
+
+#### Scenario: A count
+- **GIVEN** workspaces `a`, `b`, `c` exist in that order and `a` is current
+- **WHEN** `C-u 2 C-x t <right>` is typed
+- **THEN** `c` is current, and `C-u 3 C-x t <left>` leaves `c` current and says `No workspace to the left`
 
 ### Requirement: Rename the current workspace
 `workspace-rename` (`C-x t r`) SHALL prompt `Rename workspace to: ` and rename the current workspace and its scratch buffer, which becomes `*scratch*<name>`. An empty name SHALL fail with `Empty workspace name`, and a name another workspace has SHALL fail with `Workspace <name> already exists`, changing nothing.
@@ -607,7 +635,7 @@ In the lobby, these commands SHALL make a workspace:
 - **THEN** the error is echoed, no workspace or project is made and the lobby list is shown
 
 ### Requirement: Commands that need a workspace fail in the lobby
-In the lobby, every command that acts on the current workspace or its project SHALL fail with `No workspace` and change nothing. This includes `project-find-file`, `project-grep`, `vterm`, `agent-start`, `agent-sessions`, `workspace-switch`, `workspace-next`, `workspace-previous`, `workspace-rename`, `workspace-kill` and `workspace-kill-current`. `workspace-list` SHALL refresh the lobby list.
+In the lobby, every command that acts on the current workspace or its project SHALL fail with `No workspace` and change nothing. This includes `project-find-file`, `project-grep`, `vterm`, `agent-start`, `agent-sessions`, `workspace-switch`, `workspace-next`, `workspace-previous`, `workspace-left`, `workspace-right`, `workspace-rename`, `workspace-kill` and `workspace-kill-current`. `workspace-list` SHALL refresh the lobby list.
 
 #### Scenario: Grep in the lobby
 - **GIVEN** the lobby
