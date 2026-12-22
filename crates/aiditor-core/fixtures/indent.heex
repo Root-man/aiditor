@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<.header class="top">
+  Orders
+  <:subtitle>
+    Every order
+    and its items.
+  </:subtitle>
+</.header>
+<%!-- The form. --%>
+<.form
+  :let={f}
+  for={@form}
+  phx-change={
+    JS.push("change",
+      value: %{a: 1}
+    )
+  }
+>
+  <.input field={f[:name]} />
+  <br />
+  <input
+    type="hidden"
+    name="id"
+  />
+</.form>
+<%= if @orders == [] do %>
+  <p>None</p>
+<% else %>
+  <ul>
+    <li :for={order <- @orders}>
+      <%= case order.state do %>
+        <% :open -> %>
+          <b>Open</b>
+        <% :paid -> %>
+          <.link navigate={~p"/orders"}>
+            Paid
+          </.link>
+      <% end %>
+      {if order.new? do
+        "new"
+      end}
+    </li>
+  </ul>
+<% end %>
