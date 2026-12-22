@@ -51,13 +51,17 @@ pub(crate) fn builtins() -> Vec<Command> {
         Command {
             name: "newline",
             spec: ArgSpec::default(),
-            handler: |ctx, args| ctx.insert_n("\n", args.count(), false),
+            handler: |ctx, args| ctx.newline(args.count()),
         },
-        // shortcut: no indentation yet, so the same as newline; the indentation issue indents here.
         Command {
             name: "electric-newline-and-maybe-indent",
             spec: ArgSpec::default(),
-            handler: |ctx, args| ctx.insert_n("\n", args.count(), false),
+            handler: |ctx, args| ctx.newline(args.count()),
+        },
+        Command {
+            name: "indent-for-tab-command",
+            spec: ArgSpec::default(),
+            handler: |ctx, _| ctx.indent_for_tab(),
         },
         Command {
             name: "open-line",

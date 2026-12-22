@@ -5788,8 +5788,8 @@ fn ret_sends_only_a_ready_idle_session_with_input() {
 #[test]
 fn c_j_and_s_ret_insert_newlines() {
     let mut h = session();
-    h.keys("a C-j b S-RET c");
-    assert_eq!(h.core.text(), "> a\nb\nc");
+    h.keys("SPC SPC a C-j b S-RET c TAB");
+    assert_eq!(h.core.text(), ">   a\nb\nc", "no indentation");
     assert!(ops(&mut h).is_empty());
 }
 

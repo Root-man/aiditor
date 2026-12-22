@@ -409,8 +409,6 @@ mod tests {
         assert_eq!(h.core.message(), Some("C-x C-q is undefined"));
         h.keys("M-z");
         assert_eq!(h.core.message(), Some("M-z is undefined"));
-        h.keys("TAB");
-        assert_eq!(h.core.message(), Some("TAB is undefined"));
         h.keys("ab");
         assert_eq!((h.text().as_str(), h.core.message()), ("ab", None));
     }

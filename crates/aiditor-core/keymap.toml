@@ -55,6 +55,7 @@
 "C-l" = "recenter-top-bottom"
 "RET" = "newline"
 "C-j" = "electric-newline-and-maybe-indent"
+"TAB" = "indent-for-tab-command"
 "C-o" = "open-line"
 "C-d" = "delete-char"
 "DEL" = "delete-backward-char"

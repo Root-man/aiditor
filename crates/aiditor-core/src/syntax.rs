@@ -13,6 +13,7 @@ use tree_sitter::{
     InputEdit, Language, Node, Parser, Point, Query, QueryCursor, StreamingIterator, Tree,
 };
 
+pub(crate) mod indent;
 mod locals;
 
 /// A language and its highlights query.
@@ -20,6 +21,7 @@ struct Grammar {
     language: Language,
     highlights: Query,
     locals: Option<Query>,
+    indent: Option<&'static indent::Rules>,
 }
 
 /// The languages `language` knows, in lower case, sorted: the names of `[languages.<name>]` tables.
@@ -60,6 +62,7 @@ fn grammar(language: Language, queries: &[&str]) -> Grammar {
         language,
         highlights,
         locals: None,
+        indent: None,
     }
 }
 
@@ -67,6 +70,11 @@ impl Grammar {
     fn with_locals(mut self, queries: &[&str]) -> Self {
         self.locals =
             Some(Query::new(&self.language, &queries.concat()).expect("bundled locals compile"));
+        self
+    }
+
+    fn with_indent(mut self, rules: &'static indent::Rules) -> Self {
+        self.indent = Some(rules);
         self
     }
 }
@@ -105,6 +113,7 @@ static RUST: LazyLock<Grammar> = LazyLock::new(|| {
         ],
     )
     .with_locals(&[include_str!("../queries/rust/locals.scm")])
+    .with_indent(&indent::RUST)
 });
 static ELIXIR: LazyLock<Grammar> = LazyLock::new(|| {
     grammar(

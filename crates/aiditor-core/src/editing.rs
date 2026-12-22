@@ -3,6 +3,7 @@
 use std::ops::Range;
 
 use crate::Ctx;
+use crate::syntax::indent::{Indentation, last_shown, leading};
 
 impl Ctx<'_> {
     /// Deletes the UTF-16 `range` of the current buffer and puts point at its start.
@@ -53,6 +54,90 @@ impl Ctx<'_> {
             return Ok(());
         }
         self.goto(point + text.chars().count())
+    }
+
+    /// `newline`: inserts `n` newlines and, in a buffer visiting a file, indents the last line
+    /// they start, leaving no whitespace on a line left blank.
+    pub(crate) fn newline(&mut self, n: i64) -> Result<(), String> {
+        let at = self.core.point();
+        let indent = self.core.indent(self.core.current());
+        let buffer = self.core.current_mut();
+        if buffer.file.is_none() || n <= 0 {
+            return self.insert_n("\n", n, false);
+        }
+        // The rules see the text before it is split, as tree-sitter grows a node over text
+        // inserted at its end.
+        let indentation = buffer.indentation(at, &indent);
+        let text = buffer.text();
+        let line = text.char_to_line(at);
+        let start = text.line_to_char(line);
+        let own = leading(text, line);
+        let left_blank = at <= start + own.len();
+        let to = match indentation {
+            Indentation::Keep => return self.insert_n("\n", n, false),
+            Indentation::To(to) => to,
+            Indentation::Unruled => {
+                // Text pushed down from its indentation keeps it, as its nesting may be in it.
+                let pushed = !text.line(line).chars().all(char::is_whitespace);
+                match last_shown(text, at) {
+                    _ if left_blank && pushed => own.clone(),
+                    Some(shown) => leading(text, text.char_to_line(shown)),
+                    None => String::new(),
+                }
+            }
+        };
+        let from = if left_blank { start } else { at };
+        let rest = (text.chars_at(at)).take_while(|c| matches!(c, ' ' | '\t'));
+        let end = at + rest.count();
+        // shortcut: a huge count allocates without limit, as `insert_n`.
+        let new = "\n".repeat(n as usize) + &to;
+        buffer.delete(from..end)?;
+        buffer.insert(from, &new)?;
+        self.goto(from + new.chars().count())
+    }
+
+    /// `indent-for-tab-command`: indents point's line by its language's rules, or inserts to
+    /// the next indent stop without any.
+    pub(crate) fn indent_for_tab(&mut self) -> Result<(), String> {
+        if self.core.prompts.minibuffer.is_some() {
+            return Err("TAB is undefined".into());
+        }
+        let point = self.core.point();
+        let indent = self.core.indent(self.core.current());
+        let buffer = self.core.current_mut();
+        let line = buffer.text().char_to_line(point);
+        let start = buffer.text().line_to_char(line);
+        let own = leading(buffer.text(), line);
+        let shown = start + own.len();
+        let to = match buffer.indentation(start, &indent) {
+            Indentation::Keep => return Ok(()),
+            Indentation::To(to) => to,
+            Indentation::Unruled => {
+                let at = point.max(shown);
+                let width = indent.width.get();
+                let column = (buffer.text().slice(start..at).chars()).fold(0, |column, c| {
+                    column + if c == '\t' { width - column % width } else { 1 }
+                });
+                return match indent.tabs {
+                    true => self.insert_at(at, "\t"),
+                    false => self.insert_at(at, &" ".repeat(width - column % width)),
+                };
+            }
+        };
+        if to != own {
+            buffer.delete(start..shown)?;
+            buffer.insert(start, &to)?;
+        }
+        match point <= shown {
+            true => self.goto(start + to.len()),
+            false => Ok(()),
+        }
+    }
+
+    /// Inserts `text` at `at` and moves point after it.
+    fn insert_at(&mut self, at: usize, text: &str) -> Result<(), String> {
+        self.core.current_mut().insert(at, text)?;
+        self.goto(at + text.chars().count())
     }
 
     /// `delete-char` and `delete-backward-char`: without a prefix an active, non-empty region is
@@ -226,6 +311,88 @@ mod tests {
         assert_eq!((h.text().as_str(), h.point()), ("a\n\nb", 1));
         h.keys("M-- C-o");
         assert_eq!(h.core.message(), Some("Negative repetition argument -1"));
+    }
+
+    #[test]
+    fn languages_without_rules_tab_to_the_next_stop_and_copy_on_ret() {
+        for (file, width) in [("a.yaml", 2), ("a.md", 2), ("a.toml", 2), ("a.txt", 4)] {
+            let mut h = Harness::new(&[(file, " a")]);
+            h.open(file).keys("TAB");
+            let stop = " ".repeat(width);
+            assert_eq!((h.text(), h.point()), (format!("{stop}a"), width), "{file}");
+            h.keys("TAB C-e TAB");
+            let pad = " ".repeat(width - 1);
+            assert_eq!(h.text(), format!("{stop}{stop}a{pad}"), "{file}");
+            for key in ["RET", "C-j"] {
+                let mut h = Harness::new(&[(file, "  a")]);
+                h.open(file).keys("C-e").keys(key).keys("b");
+                assert_eq!(h.text(), "  a\n  b", "{file} {key}");
+            }
+        }
+        let mut h = Harness::new(&[("a.txt", "\ta"), ("settings.toml", "indent_tabs = true")]);
+        h.open("a.txt").keys("C-x C-r TAB C-e RET");
+        assert_eq!(h.text(), "\t\ta\n\t\t");
+    }
+
+    #[test]
+    fn a_newline_undoes_with_its_indentation_and_leaves_no_blank_whitespace() {
+        let mut h = Harness::new(&[("a.txt", "  a")]);
+        h.open("a.txt").keys("C-e RET RET");
+        assert_eq!((h.text().as_str(), h.point()), ("  a\n\n  ", 7));
+        h.keys("C-/");
+        assert_eq!((h.text().as_str(), h.point()), ("  a\n  ", 6));
+        h.keys("C-/");
+        assert_eq!((h.text().as_str(), h.point()), ("  a", 3));
+        h.keys("C-u 3 RET");
+        assert_eq!(h.text(), "  a\n\n\n  ");
+        let mut h = Harness::new(&[("a.rs", "fn f() {}")]);
+        h.open("a.rs").keys("C-e <left> RET");
+        assert_eq!((h.text().as_str(), h.point()), ("fn f() {\n}", 9));
+        h.keys("C-/");
+        assert_eq!((h.text().as_str(), h.point()), ("fn f() {}", 8));
+    }
+
+    #[test]
+    fn a_newline_in_a_lines_indentation_keeps_the_text_where_it_is() {
+        for keys in ["C-n RET", "C-n C-f RET", "C-n C-f C-f RET"] {
+            let mut h = Harness::new(&[("a.yaml", "a:\n  b: 1\n")]);
+            h.open("a.yaml").keys(keys);
+            assert_eq!((h.text().as_str(), h.point()), ("a:\n\n  b: 1\n", 6));
+        }
+    }
+
+    #[test]
+    fn tab_moves_point_only_from_the_indentation() {
+        for (keys, point) in [("C-n", 13), ("C-n C-f", 14)] {
+            let mut h = Harness::new(&[("a.rs", "fn f() {\nx();\n}")]);
+            h.open("a.rs").keys(keys).keys("TAB");
+            assert_eq!(
+                (h.text().as_str(), h.point()),
+                ("fn f() {\n    x();\n}", point)
+            );
+        }
+        let mut h = Harness::new(&[("a.rs", "fn f() {\n    x();\n}")]);
+        h.open("a.rs").keys("C-n TAB");
+        assert_eq!(h.point(), 13);
+        assert!(!h.core.current().modified());
+    }
+
+    #[test]
+    fn tab_and_ret_stay_plain_outside_files() {
+        let mut h = Harness::new(&[]);
+        h.keys("SPC a RET b");
+        assert_eq!(h.text(), " a\nb");
+        h.keys("C-x t r TAB");
+        assert_eq!(h.core.message(), Some("TAB is undefined"));
+        assert_eq!(h.text(), "", "nothing typed in the prompt");
+        h.keys("C-g M-x vterm RET");
+        h.terminal_ops.clear();
+        h.keys("TAB");
+        assert_eq!(h.terminal_ops.len(), 1, "sent to the shell");
+        h.keys("C-x t l");
+        let list = h.text();
+        h.keys("TAB");
+        assert_ne!(h.text(), list, "folded");
     }
 
     #[test]

@@ -9,7 +9,9 @@ use std::sync::LazyLock;
 use ropey::Rope;
 use serde::Deserialize;
 
+use crate::settings::Indent;
 use crate::settings::{FaceName, LineNumbers};
+use crate::syntax::indent::Indentation;
 use crate::syntax::{self, Parse, Syntax};
 use crate::terminal::{ShellCommand, Terminal};
 use crate::workspace::WorkspaceId;
@@ -1230,6 +1232,14 @@ impl Buffer {
     /// How many markers it holds, properties' included.
     pub fn marker_count(&self) -> usize {
         self.markers.len()
+    }
+
+    /// The indentation its language's rules give a line starting with what follows `at`.
+    pub(crate) fn indentation(&mut self, at: usize, indent: &Indent) -> Indentation {
+        self.reparse();
+        (self.syntax.as_ref()).map_or(Indentation::Unruled, |s| {
+            s.indentation(&self.text, at, indent)
+        })
     }
 
     /// The name of the language its file is in, for the mode line.
