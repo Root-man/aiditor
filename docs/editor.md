@@ -257,7 +257,17 @@ Copy Emacs's model, not just its key chords: named interactive commands, layered
   - `M-%` (`query-replace`) asks at each literal match, answering `y`, `n`, `!` (replace the rest) and `q`. There is no regex variant; replacing across files is left to editable grep results and agents.
   - `C-x C-w` (`write-file`) asks for a path with the find-file prompt, makes the buffer visit it and renames the buffer, asking before overwriting a file and refusing a path another buffer visits; `C-x C-s` in a buffer with no file asks the same way. Until then a buffer with no file can't be saved.
   - Recent files: one global list of the 100 most recently visited files in the app's state directory, opened with `recentf-open` and shown by the welcome dashboard ([#193](https://github.com/Root-man/aiditor/issues/193)).
-- **Indentation.** TAB indents the current line for the buffer's language. How the indentation rules are defined is to be decided (tree-sitter indent queries, as Helix uses, are one option).
+- **Indentation.** `TAB` (`indent-for-tab-command`) indents the current line for the buffer's language, and `RET` and `C-j` indent the line they start.
+  - **Rules** (decided in [#110](https://github.com/Root-man/aiditor/issues/110)): hand-written in Rust per language, as Emacs's tree-sitter modes do it, not indent queries. A language has an ordered table of rules over the buffer's syntax tree; the first that matches the line's node gives an anchor line and an offset in indent levels. Rust, JavaScript/TypeScript/TSX, Elixir and HEEx have tables, and an injected region (HEEx in a `~H` sigil, Elixir in HEEx) uses its own language's. A line inside an `ERROR` node, as half-typed code often is, falls back to the previous non-blank line, one level deeper after an opener (`{`, `(`, `[`, `do`, `->`). The rules are written from scratch: Emacs's and Zed's are GPL and aiditor is MIT. A buffer of at most 64 KiB is reparsed before its line is indented; a larger one uses its last tree, moved by the edits since.
+  - **Languages without rules** (YAML, Markdown, TOML and files with no language): their nesting is ambiguous or unknown, so `TAB` inserts an indent up to the next stop, and `RET` and `C-j` copy the previous non-blank line's indentation.
+  - **Keys.** With point in the line's indentation, `TAB` leaves it on the first non-blank char; elsewhere point stays with its text. `RET` and `C-j` indent only in buffers visiting a file, are one undo step with the newline, and leave no trailing whitespace on a blank line they leave. `S-RET` in a session prompt stays a plain newline. Not planned: indenting the region, or reindenting a line as its `}` or `end` is typed.
+  - **Width and tabs** (decided in [#111](https://github.com/Root-man/aiditor/issues/111)): `indent_width` and `indent_tabs` at the top of `settings.toml`, and in `[languages.<name>]` tables that override them for one language. Each value comes from the first of these that sets it, a layer's language table before its top-level value:
+    1. the project file's `[settings]` ([#194](https://github.com/Root-man/aiditor/issues/194));
+    2. the language's formatter config: `tab_spaces` and `hard_tabs` from the nearest `rustfmt.toml` or `.rustfmt.toml` for Rust, `tabWidth` and `useTabs` from the nearest Prettier config for JavaScript, TypeScript, YAML and Markdown;
+    3. `.editorconfig`: `indent_style`, `indent_size` and `tab_width`, read with `ec4rs`; its other properties are ignored;
+    4. `settings.toml`, the user's merged over the bundled one.
+
+    Formatter config beats `.editorconfig` because Prettier itself orders them so. Elixir and HEEx have nothing to read: `.formatter.exs` has no indentation option, and `mix format` always uses 2 spaces. Prettier config is read from `package.json`, `.prettierrc.json`, `.prettierrc.toml` and a JSON `.prettierrc`; the YAML, JSON5 and JavaScript forms, `overrides`, rustfmt's global config, Biome and Taplo are left out until a project needs them. The file service reads these files when a file is visited and on `C-x C-r`; one that can't be read is noted in `*Messages*` and skipped.
 - **Formatters** run as a command, configured per language in TOML (`mix format`, `rustfmt`, prettier), with the project's process environment. They do not run on save in the MVP.
 - **Prefixes.** One prefix for workspace commands and one for agent commands (new session, send region or buffer, switch session, cycle mode, cancel turn). (Built in [#185](https://github.com/Root-man/aiditor/issues/185), Emacs's prefix-command style: a `keymap.toml` entry whose value names another table, and no command, binds its sequence as a named prefix holding that table's bindings from every keymap file, so `"C-c p" = "project-prefix"` moves or adds the whole prefix in one entry and a prefix can sit under several sequences, in any keymap. An entry set to `false` unbinds its sequence in its keymap, so `"C-x p" = false` drops the old keys. A value naming a command binds the command, so `swiper` stays a command; a name that is neither, or a prefix inside itself, is a bad entry. Entries added to `[project-prefix]` reach every sequence; one bound through a sequence (`"C-x p z"`) only that one, and a key in a prefix is unbound in the prefix's table, not through a sequence. The bundled keymap holds the project commands in `project-prefix` on `C-x p`, the workspace commands in `workspace-prefix` on `C-x t`, and `agent-prefix` on `C-x a`: `a` `agent-start`, `l` `agent-sessions`, `f` `agent-fork-session`, `r` `agent-rollback-session`, `m` `agent-select-model`, `e` `agent-select-effort`, and `diff-prefix` on `C-x d` (added in `add-diff-prefix`): `d` `diff-status`, `r` `diff-revisions`, `f` `diff-buffer-with-file`. The hint shows a named prefix as `+<name>`, an unnamed one as `+prefix`.)
 - **Keys from the frontend** (decided in [#9](https://github.com/Root-man/aiditor/issues/9), from the [GPUI spike](spikes/gpui.md)). GPUI's own keymap stays empty, and the editor view's `on_key_down` sorts keys into two streams:
@@ -510,12 +520,7 @@ The emulator sits behind a terminal interface so it can move later. If typing la
 
 **Editing**
 
-- How TAB indentation rules are defined.
 - Specs for grep-based jump to definition, `file:line` jumps, and editing grep results in place.
-
-**Projects and workspaces**
-
-- Settings per language and per project (indent width, `.editorconfig`). (Decided so far: a project file overrides any global setting or binding, VS Code style, [#194](https://github.com/Root-man/aiditor/issues/194).)
 
 ## Testing
 
@@ -598,6 +603,7 @@ All MVP choices are settled. Check each crate's current version and maintenance 
 | VT emulation | `alacritty_terminal` | — | Decided; Zed embeds the same crate |
 | Platform dirs | `directories` | `dirs` | Application Support on macOS, XDG dirs on Linux |
 | Config | `serde` + `toml` | — | Decided: TOML everywhere |
+| EditorConfig | `ec4rs` | Hand-rolled parser | Decided; used by Zed, Apache-2.0, no required dependencies |
 | Testing | `insta`, `proptest` | — | Snapshots and property tests |
 | Diagnostics | `tracing` | — | Warnings and errors piped into a Messages buffer |
 | LSP (after MVP) | `lsp-types` + `async-lsp` | — | Not needed for the MVP |

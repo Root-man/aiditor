@@ -2065,6 +2065,67 @@ milestones:
               Indent width and style per language and project, and `.editorconfig` support. Themes and fonts moved to "Decide: theme and font configuration". Per-project values come from the project file overriding the global files, VS Code style (see "Project overrides for settings and keymaps"); this settles how per-language values and `.editorconfig` fit into those layers. Record the answer in `docs/editor.md`.
             acceptance:
               - "Decision recorded in docs/editor.md"
+          - key: m8-indent-settings
+            title: "Indent width and tabs per language in settings.toml"
+            body: |
+              Add `indent_width` and `indent_tabs` to `settings.toml`, and `[languages.<name>]` tables that override them for one language, with bundled values for the languages aiditor highlights. One function answers the width and style for a buffer, so the project file, formatter config and `.editorconfig` can be put above `settings.toml` later. Project overrides come with "Project overrides for settings and keymaps".
+            acceptance:
+              - "A language's table overrides the top-level values, and a user table changes single keys of a bundled one"
+              - "A file with no language uses the top-level values"
+              - "A bad width, type or language name rejects the file with an error naming the key"
+              - "`C-x C-r` applies a change to open buffers"
+            blocked_by: [m5-decide-settings]
+          - key: m8-indent-line
+            title: "Indent with TAB, RET and C-j, with rules for Rust"
+            body: |
+              Add `indent-for-tab-command` on `TAB`, and make `newline` and `electric-newline-and-maybe-indent` indent the new line in buffers visiting a file. Build the rule table over the syntax tree (first match gives an anchor line and an offset), the fallback to the previous non-blank line inside `ERROR` nodes, and the Rust rules. Languages without rules insert to the next indent stop on `TAB` and copy the previous indentation on `RET`. Write the rules from scratch; Emacs's and Zed's are GPL.
+            acceptance:
+              - "`TAB` on each line of a rustfmt-formatted sample with its indentation removed restores it, top to bottom"
+              - "`RET` after an unclosed `{` indents one level, and `TAB` on the closing `}` moves it back"
+              - "In YAML, Markdown, TOML and plain text `TAB` inserts to the next stop and `RET` copies the previous indentation"
+              - "Newline and indentation undo as one step, and no trailing whitespace is left on blank lines"
+              - "Session prompts, the minibuffer, terminals and list buffers keep their `TAB` and `RET`, and `S-RET` in a prompt stays a plain newline"
+              - "A buffer over 64 KiB indents without a full parse on the core thread"
+            blocked_by: [m5-decide-indent, m8-indent-settings]
+          - key: m8-indent-js
+            title: "Indentation rules for JavaScript, TypeScript and TSX"
+            body: |
+              Rule tables for blocks, arrays, objects, arguments, method chains, `switch` cases, braceless bodies and JSX elements.
+            acceptance:
+              - "`TAB` on each line of Prettier-formatted JS, TS and TSX samples with their indentation removed restores it, top to bottom"
+              - "`RET` indents correctly in half-typed functions, objects and JSX elements"
+            blocked_by: [m8-indent-line]
+          - key: m8-indent-elixir
+            title: "Indentation rules for Elixir and HEEx"
+            body: |
+              Rule tables for `do` blocks and their `else`/`rescue`/`catch`/`after`, `fn` and `->` clauses, pipelines, `with`, keyword lists, maps and heredocs, and for HEEx tags. HEEx in `~H` sigils and Elixir in HEEx use the injected language's rules. Half-typed code is the main risk: `do` without its `end` often parses as an `ERROR`.
+            acceptance:
+              - "`TAB` on each line of `mix format`-formatted Elixir and HEEx samples with their indentation removed restores it, top to bottom"
+              - "`RET` after `do` without its `end`, after `->` and inside a pipeline indents correctly"
+              - "Lines in a `~H` sigil indent as HEEx, relative to the sigil"
+            blocked_by: [m8-indent-line]
+          - key: m8-indent-editorconfig
+            title: "Read indentation from .editorconfig"
+            labels: [files]
+            body: |
+              The file service reads `.editorconfig` with `ec4rs` when a file is visited and on `C-x C-r`, and `indent_style`, `indent_size` and `tab_width` override `settings.toml` for that file. Other properties are ignored.
+            acceptance:
+              - "The nearest file and the last matching section win, and `root = true` stops the search"
+              - "`indent_size = tab` and `unset` follow the EditorConfig spec"
+              - "A file no section matches keeps the `settings.toml` values"
+              - "An unreadable file is noted in `*Messages*` and the visit goes on"
+            blocked_by: [m8-indent-settings]
+          - key: m8-indent-formatter-config
+            title: "Read indentation from rustfmt and Prettier config"
+            labels: [files]
+            body: |
+              For Rust, take `tab_spaces` and `hard_tabs` from the nearest `rustfmt.toml` or `.rustfmt.toml`. For JavaScript, TypeScript, YAML and Markdown, take `tabWidth` and `useTabs` from the nearest Prettier config: `prettier` in `package.json`, `.prettierrc.json`, `.prettierrc.toml` or a JSON `.prettierrc`. They override `.editorconfig`. Left out: Prettier's YAML, JSON5 and JavaScript forms and its `overrides`, rustfmt's global config, Biome and Taplo. Elixir needs nothing: `.formatter.exs` has no indentation option.
+            acceptance:
+              - "Each supported file sets the width and style of the languages it covers, over `.editorconfig`"
+              - "A config that sets neither key falls through to the next layer"
+              - "A `package.json` without `prettier` doesn't stop the search"
+              - "A form or file that can't be read is noted in `*Messages*` and skipped"
+            blocked_by: [m8-indent-editorconfig]
       - key: m5-files
         title: "File handling beyond UTF-8"
         labels: [files]
