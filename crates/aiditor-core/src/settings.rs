@@ -14,6 +14,7 @@ pub const BUNDLED: &str = include_str!("../settings.toml");
 
 const FONT_SIZES: RangeInclusive<f32> = 6.0..=72.0;
 const LINE_HEIGHTS: RangeInclusive<f32> = 1.0..=3.0;
+const MAX_INDENT_WIDTH: usize = 16;
 
 /// Parses `bundled`, merges `user` over it key by key and deserializes the result.
 pub fn load<T: DeserializeOwned>(bundled: &str, user: Option<&str>) -> Result<T, String> {
@@ -327,6 +328,16 @@ impl Settings {
                 "languages.{name}: unknown language, expected one of {known}"
             ));
         }
+        let widths = (settings.languages.iter())
+            .filter_map(|(name, l)| {
+                Some((format!("languages.{name}.indent_width"), l.indent_width?))
+            })
+            .chain([("indent_width".into(), settings.indent_width)]);
+        for (key, width) in widths {
+            if width.get() > MAX_INDENT_WIDTH {
+                return Err(format!("{key} {width} is outside 1 to {MAX_INDENT_WIDTH}"));
+            }
+        }
         let default = settings.themes.get("default").cloned().unwrap_or_default();
         for (name, theme) in &settings.themes {
             let mut merged = default.clone();
@@ -479,6 +490,7 @@ mod tests {
         for line in [
             "indent_width = 0",
             "indent_width = -2",
+            "indent_width = 17",
             "indent_width = \"wide\"",
             "indent_tabs = \"yes\"",
             "indent_with = 2",

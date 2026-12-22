@@ -269,7 +269,7 @@ Settings SHALL accept a boolean `hide_thoughts`, bundled as `false`. A value of 
 - **THEN** an error naming `hide_thoughts` is shown and the previous settings stay
 
 ### Requirement: Indentation width and style
-Settings SHALL accept a positive integer `indent_width`, bundled as 4, the columns of one indent level, and a boolean `indent_tabs`, bundled as `false`, whether indentation uses tabs. They SHALL apply to a buffer whose language has no value of its own, including one with no language. Reloading SHALL apply a change to open buffers.
+Settings SHALL accept an integer `indent_width` from 1 to 16, bundled as 4, the columns of one indent level, and a boolean `indent_tabs`, bundled as `false`, whether indentation uses tabs. They SHALL apply to a buffer whose language has no value of its own, including one with no language. Reloading SHALL apply a change to open buffers.
 
 #### Scenario: A file with no language
 - **GIVEN** the settings file sets `indent_width = 3` and `indent_tabs = true`
@@ -301,10 +301,10 @@ Settings SHALL accept `[languages.<name>]` tables holding `indent_width`, `inden
 - **THEN** Rust, whose bundled table sets no `indent_tabs`, indents with tabs, and YAML, whose table sets it to `false`, with spaces
 
 ### Requirement: Bad indentation settings are rejected
-A width that is not a positive integer, an `indent_tabs` that is not a boolean, an unknown key in a language's table or an unknown language name SHALL reject the settings file through the existing error flow, with an error naming the key, keeping the last valid settings, or the bundled defaults at startup.
+A width that is not an integer from 1 to 16, an `indent_tabs` that is not a boolean, an unknown key in a language's table or an unknown language name SHALL reject the settings file through the existing error flow, with an error naming the key, keeping the last valid settings, or the bundled defaults at startup.
 
 #### Scenario: Bad width or type
-- **WHEN** the settings file sets `indent_width` to 0, -2 or `"wide"`, or `indent_tabs` to `"yes"`, at the top level or in a language's table
+- **WHEN** the settings file sets `indent_width` to 0, -2, 17 or `"wide"`, or `indent_tabs` to `"yes"`, at the top level or in a language's table
 - **THEN** the settings error names the key and the previous settings stay
 
 #### Scenario: Unknown language

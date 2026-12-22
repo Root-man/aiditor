@@ -42,7 +42,7 @@ the default.
 | `grep_workers` | `1` | Files project grep searches at once, at least 1 |
 | `paste_fold_lines` | `20` | A paste into a session prompt longer than this many lines folds into a chip |
 | `table_width` | `100` | The widest a session draws a Markdown table, in chars; wider ones wrap their cells |
-| `indent_width` | `4` | Columns per indent level, at least 1, where the [language](#languages) sets none |
+| `indent_width` | `4` | Columns per indent level, 1 to 16, where the [language](#languages) sets none |
 | `indent_tabs` | `false` | Indent with tabs, where the [language](#languages) doesn't say |
 | `enabled_agents` | unset (all) | Agents offered in every project, by name; a project file's list replaces it |
 | `theme` | `"default"` | Which `[themes.<name>]` table to draw |
@@ -61,7 +61,8 @@ indent_width = 8       # files in no language above
 indent_tabs = true     # keeps the bundled width
 ```
 
-No command indents yet, so these have no visible effect until one does.
+`TAB` indents point's line, and `RET` and `C-j` the line they start in a file. Rust is laid out by its
+syntax; elsewhere `TAB` inserts to the next multiple of the width and `RET` copies the line above.
 
 ### Agents
 
