@@ -61,6 +61,12 @@ indent_width = 8       # files in no language above
 indent_tabs = true     # keeps the bundled width
 ```
 
+A file's `.editorconfig` wins over all of these. It is read when the file is visited and on `C-x C-r`:
+`indent_style` replaces `indent_tabs`, and `indent_size` replaces `indent_width`. `tab_width` is the
+width when `indent_size` is `tab`, or when it isn't set and the style is `tab`. A width outside 1 to 16
+is ignored. An `.editorconfig` with a line that can't be parsed is skipped whole and noted in
+`*Messages*`.
+
 `TAB` indents point's line, and `RET` and `C-j` the line they start in a file. Rust, Elixir
 and HEEx are laid out by their syntax; elsewhere `TAB` inserts to the next multiple of the width and
 `RET` copies the line above.

@@ -14,7 +14,7 @@ pub const BUNDLED: &str = include_str!("../settings.toml");
 
 const FONT_SIZES: RangeInclusive<f32> = 6.0..=72.0;
 const LINE_HEIGHTS: RangeInclusive<f32> = 1.0..=3.0;
-const MAX_INDENT_WIDTH: usize = 16;
+pub const MAX_INDENT_WIDTH: usize = 16;
 
 /// Parses `bundled`, merges `user` over it key by key and deserializes the result.
 pub fn load<T: DeserializeOwned>(bundled: &str, user: Option<&str>) -> Result<T, String> {
@@ -111,8 +111,9 @@ pub enum LineNumbers {
     Relative,
 }
 
-/// One language's settings; what it leaves unset takes the top-level value.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+/// One language's settings, or one file's from `.editorconfig`; what it leaves unset takes the
+/// next layer's value.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Language {
     pub indent_width: Option<NonZeroUsize>,

@@ -219,6 +219,13 @@ pub enum Msg {
         request: u64,
         version: Option<String>,
     },
+    /// The file service's answer to `FileOp::EditorConfig` `request`: what each file's
+    /// `.editorconfig` files set, and why any of those was skipped.
+    EditorConfig {
+        request: u64,
+        files: Vec<(PathBuf, settings::Language)>,
+        errors: Vec<String>,
+    },
     /// The answer to `Effect::Parse`.
     Parsed {
         buffer: BufferId,
@@ -693,6 +700,8 @@ pub enum FileOp {
     },
     /// Read the file and send `Msg::Opened`.
     Open { intent: VisitIntent, path: PathBuf },
+    /// Read the `.editorconfig` files above each path and send `Msg::EditorConfig`.
+    EditorConfig { request: u64, paths: Vec<PathBuf> },
     /// Read the file and send `Msg::Previewed`.
     Preview(PreviewRequest),
     /// Hash each file and send `Msg::Checked`.
@@ -1186,6 +1195,11 @@ impl Ctx<'_> {
                     file.language_version = version;
                 }
             }
+            Msg::EditorConfig {
+                request,
+                files,
+                errors,
+            } => self.core.on_editor_config(request, files, errors),
             Msg::Parsed { buffer, parse } => {
                 if let Some(buffer) = self.core.buffers.get_mut(buffer) {
                     buffer.parsed(parse);
@@ -1376,6 +1390,8 @@ pub struct Core {
     index: HashMap<ProjectId, FileIndex>,
     grep: grep::ProjectGrep,
     visits: u64,
+    /// The last `FileOp::EditorConfig` request.
+    editor_configs: u64,
     pending_visit: Option<visiting::PendingVisit>,
     /// A `diff-revisions` waiting on the file service or its prompts.
     diff_pending: Option<diff::Pending>,
@@ -1475,6 +1491,7 @@ impl Default for Core {
             index: HashMap::new(),
             grep: grep::ProjectGrep::default(),
             visits: 0,
+            editor_configs: 0,
             pending_visit: None,
             diff_pending: None,
             commands,
@@ -1581,6 +1598,7 @@ impl Core {
         ctx.show_long_commands();
         ctx.ask_parses();
         ctx.ask_language_versions();
+        ctx.ask_editor_configs();
         ctx.ensure_environments();
         ctx.ask_on_focus();
         let mut effects = ctx.effects;
@@ -1652,13 +1670,16 @@ impl Core {
         &self.settings
     }
 
-    /// How to indent `buffer`: each value its language's, else the top-level one.
+    /// How to indent `buffer`: each value its file's `.editorconfig`'s, else its language's, else
+    /// the top-level one.
     pub fn indent(&self, buffer: &Buffer) -> Indent {
         let settings = &self.settings;
         let language = settings.languages.get(&buffer.language().to_lowercase());
+        let layers = [buffer.file.as_ref().map(|f| &f.editor_config), language];
+        let layers = || layers.into_iter().flatten();
         Indent {
-            width: (language.and_then(|l| l.indent_width)).unwrap_or(settings.indent_width),
-            tabs: (language.and_then(|l| l.indent_tabs)).unwrap_or(settings.indent_tabs),
+            width: (layers().find_map(|l| l.indent_width)).unwrap_or(settings.indent_width),
+            tabs: (layers().find_map(|l| l.indent_tabs)).unwrap_or(settings.indent_tabs),
         }
     }
 

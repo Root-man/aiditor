@@ -565,7 +565,7 @@ fn overlapping_workspace_saves_deliver_reversed_replies_before_watch_recovery() 
     editor.keys("second SPC C-x C-s");
     let operations = std::mem::take(&mut editor.operations);
     let operations: Vec<_> = (operations.into_iter())
-        .filter(|op| !matches!(op, FileOp::Head(_)))
+        .filter(|op| !matches!(op, FileOp::Head(_) | FileOp::EditorConfig { .. }))
         .collect();
     assert_eq!(operations.len(), 2);
     assert!(

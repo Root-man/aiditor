@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::command::Args;
 use crate::file_index::scope;
 use crate::project::{Entry, ProjectId};
+use crate::settings::Language;
 use crate::{Core, Ctx, Disk, Effect, Effects, FileOp, Head, WatchSet};
 
 #[derive(Default)]
@@ -104,6 +105,27 @@ impl Core {
             effects.push(Effect::Watch(set));
         }
     }
+
+    /// Takes the file service's answer to `FileOp::EditorConfig`, for the files not asked about
+    /// again since.
+    pub(crate) fn on_editor_config(
+        &mut self,
+        request: u64,
+        files: Vec<(PathBuf, Language)>,
+        errors: Vec<String>,
+    ) {
+        for (path, editor_config) in files {
+            let visiting = self.buffers.iter_mut();
+            for file in visiting.filter_map(|(_, b)| b.file.as_mut()) {
+                if file.path == path && file.editor_config_request == request {
+                    file.editor_config = editor_config.clone();
+                }
+            }
+        }
+        for err in errors {
+            self.log(&err);
+        }
+    }
 }
 
 impl Ctx<'_> {
@@ -122,6 +144,24 @@ impl Ctx<'_> {
                     language,
                 }));
             }
+        }
+    }
+
+    /// Asks for the `.editorconfig` values of each visited file not yet asked about.
+    pub(crate) fn ask_editor_configs(&mut self) {
+        let request = self.core.editor_configs + 1;
+        let mut paths = Vec::new();
+        for (_, buffer) in self.core.buffers.iter_mut() {
+            if let Some(file) = &mut buffer.file
+                && file.editor_config_request == 0
+            {
+                file.editor_config_request = request;
+                paths.push(file.path.clone());
+            }
+        }
+        if !paths.is_empty() {
+            self.core.editor_configs = request;
+            (self.effects).push(Effect::File(FileOp::EditorConfig { request, paths }));
         }
     }
 

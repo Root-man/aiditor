@@ -51,6 +51,11 @@ impl Ctx<'_> {
             self.start_configuration_load();
             return;
         }
+        for (_, buffer) in self.core.buffers.iter_mut() {
+            if let Some(file) = &mut buffer.file {
+                file.editor_config_request = 0;
+            }
+        }
         self.core.message = None;
         self.dispatch(Msg::SettingsLoaded(bundle.settings));
         self.dispatch(Msg::KeymapLoaded(bundle.keymap));
@@ -144,6 +149,51 @@ mod tests {
             h.keys("C-x C-r");
             assert_eq!(indents(&h), expected, "{settings}");
         }
+    }
+
+    #[test]
+    fn editor_config_overrides_the_settings_per_property_and_reload_asks_again() {
+        use crate::settings::Language;
+        let set = |width, indent_tabs| Language {
+            indent_width: std::num::NonZeroUsize::new(width),
+            indent_tabs,
+        };
+        let mut h = Harness::new(&[("a.rs", ""), ("a.yml", ""), ("settings.toml", "")]);
+        h.editor_configs.insert(h.path("a.rs"), set(8, None));
+        h.editor_configs.insert(h.path("a.yml"), set(0, Some(true)));
+        h.open("a.yml").open("a.rs").send(Msg::Tick);
+        let indents = |h: &Harness| {
+            ["a.rs", "a.yml"].map(|name| {
+                let (_, buffer) = (h.core.buffers.recent())
+                    .find(|(_, b)| b.name == name)
+                    .unwrap();
+                let indent = h.core.indent(buffer);
+                (indent.width.get(), indent.tabs)
+            })
+        };
+        assert_eq!(indents(&h), [(8, false), (2, true)]);
+
+        let old = h
+            .core
+            .current()
+            .file
+            .as_ref()
+            .unwrap()
+            .editor_config_request;
+        h.editor_configs.insert(h.path("a.rs"), set(3, Some(true)));
+        h.editor_configs.remove(&h.path("a.yml"));
+        h.keys("C-x C-r");
+        assert_eq!(indents(&h), [(3, true), (2, false)]);
+
+        // An answer from before the reload changes nothing but is still noted, without an echo.
+        h.send(Msg::EditorConfig {
+            request: old,
+            files: vec![(h.path("a.rs"), set(8, None))],
+            errors: vec!["/.editorconfig: broken".into()],
+        });
+        assert_eq!(indents(&h), [(3, true), (2, false)]);
+        assert_eq!(h.core.message(), Some("Configuration reloaded"));
+        assert!(log(&h).ends_with("Configuration reloaded\n/.editorconfig: broken\n"));
     }
 
     #[test]
