@@ -120,11 +120,14 @@ static ELIXIR: LazyLock<Grammar> = LazyLock::new(|| {
         tree_sitter_elixir::LANGUAGE.into(),
         &[tree_sitter_elixir::HIGHLIGHTS_QUERY],
     )
+    .with_indent(&indent::elixir::RULES)
 });
 static ELIXIR_INJECTIONS: LazyLock<Query> = LazyLock::new(|| {
     Query::new(
         &ELIXIR.language,
-        "((sigil (sigil_name) @_name (quoted_content) @content) (#eq? @_name \"H\"))",
+        // The second is one not closed yet.
+        r#"((sigil (sigil_name) @_name (quoted_content) @content) (#eq? @_name "H"))
+           ((ERROR (sigil_name) @_name . ["\"\"\"" "'''"] . (quoted_content) @content) (#eq? @_name "H"))"#,
     )
     .expect("bundled queries compile")
 });
@@ -136,6 +139,7 @@ static HEEX: LazyLock<Grammar> = LazyLock::new(|| {
         tree_sitter_heex::LANGUAGE.into(),
         &[tree_sitter_heex::HIGHLIGHTS_QUERY],
     )
+    .with_indent(&indent::heex::RULES)
 });
 static YAML: LazyLock<Grammar> = LazyLock::new(|| {
     grammar(
@@ -906,6 +910,11 @@ mod tests {
             (
                 "a.ex",
                 format!("def render(assigns) do\n~H\"\"\"\n{template}\n\"\"\"\nend"),
+            ),
+            // Not closed yet.
+            (
+                "a.ex",
+                format!("def render(assigns) do\n~H\"\"\"\n{template}\n"),
             ),
             (
                 "a.md",

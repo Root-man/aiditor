@@ -6,6 +6,9 @@ use tree_sitter::Node;
 use super::Syntax;
 use crate::settings::Indent;
 
+pub(super) mod elixir;
+pub(super) mod heex;
+
 /// How a language's lines are indented. A line's *container* is the smallest node holding both
 /// the line and the token before it, so it starts on an earlier line; the line's *node* is the
 /// container's child it starts with.
@@ -28,6 +31,12 @@ pub(super) struct Rules {
     /// Containers with no expressions in the tree, where `continues` tells a continuation.
     pub(super) flat: &'static [&'static str],
     pub(super) continues: &'static [&'static str],
+    /// Blocks whose place is that of the node they end, which may start lines above.
+    pub(super) blocks: &'static [&'static str],
+    /// What starts a comment line indented as the code after it.
+    pub(super) comment: Option<&'static str>,
+    /// Asked before the table, for what depends on more than a container and a node.
+    pub(super) first: Option<fn(&Line) -> Option<Indentation>>,
 }
 
 pub(super) struct Rule {
@@ -47,6 +56,11 @@ enum Anchor {
     /// chain's receiver, has several lines, and then the one that child ends on when that is a
     /// closing bracket's or the chain's.
     Receiver,
+    /// The column the container's first item starts at. For arguments in parentheses, and
+    /// keywords after other arguments, one level past the container.
+    First,
+    /// The column a chain of the container's operator starts at.
+    Chain,
 }
 
 const fn rule(
@@ -129,6 +143,9 @@ pub(super) static RUST: Rules = Rules {
         ".", "&&", "||", "==", "!=", "<=", ">=", "+ ", "- ", "* ", "/ ", "% ", "| ", "^ ", "< ",
         "> ", "?",
     ],
+    blocks: &[],
+    comment: None,
+    first: None,
 };
 
 /// A line's indentation.
@@ -154,13 +171,188 @@ pub(crate) fn last_shown(text: &Rope, at: usize) -> Option<usize> {
     Some(at - back - 1)
 }
 
-/// Whether `words` holds what `text` starts with.
+fn word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Whether `words` holds what `text` starts with, a word being neither the start of a longer one
+/// nor a keyword's key.
 fn starts(text: &str, words: &[&str]) -> bool {
-    words.iter().any(|w| text.starts_with(w))
+    words.iter().any(|w| {
+        (text.strip_prefix(w)).is_some_and(|rest| {
+            !w.starts_with(word) || !rest.starts_with(|c| word(c) || matches!(c, ':' | '?' | '!'))
+        })
+    })
 }
 
 fn matches(kinds: &[&str], kind: &str) -> bool {
     kinds.is_empty() || kinds.contains(&kind)
+}
+
+/// A line to indent, and the code around it.
+pub(super) struct Line<'a> {
+    text: &'a Rope,
+    rules: &'static Rules,
+    indent: &'a Indent,
+    root: Node<'a>,
+    /// What a line in nothing else of an injected region is level with.
+    base: String,
+    /// The char the line's text starts from: its start, or point when a newline goes in there.
+    at: usize,
+    /// The byte its first non-blank char is at.
+    start: usize,
+    /// Its text from there.
+    rest: String,
+    /// The line of the last non-blank char before it.
+    above: usize,
+    /// The char and node of the last token before it that isn't in a comment.
+    last: usize,
+    token: Node<'a>,
+}
+
+impl<'a> Line<'a> {
+    /// `line`'s indentation, moved by `levels`.
+    fn to(&self, line: usize, levels: isize) -> String {
+        // A string's later lines start with its content, so its first stands for them.
+        let mut line = line;
+        while let Some(string) = {
+            let byte = self.text.line_to_byte(line);
+            let at = self.root.descendant_for_byte_range(byte, byte);
+            std::iter::successors(at, Node::parent)
+                .take_while(|n| n.kind() != "interpolation")
+                .find(|n| self.rules.strings.contains(&n.kind()) && n.start_byte() < byte)
+        } {
+            line = string.start_position().row;
+        }
+        self.moved(leading(self.text, line), levels)
+    }
+
+    fn moved(&self, mut to: String, levels: isize) -> String {
+        let unit = match self.indent.tabs {
+            true => "\t".into(),
+            false => " ".repeat(self.indent.width.get()),
+        };
+        match levels {
+            -1 if to.ends_with('\t') => _ = to.pop(),
+            -1 => {
+                let spaces = to.len() - to.trim_end_matches(' ').len();
+                to.truncate(to.len() - spaces.min(self.indent.width.get()));
+            }
+            _ => to.extend(std::iter::repeat_n(unit, levels.unsigned_abs())),
+        }
+        to
+    }
+
+    /// The whitespace that reaches the column `node` starts at.
+    fn column(&self, node: Node) -> String {
+        let row = node.start_position().row;
+        let before = (self.text).byte_slice(self.text.line_to_byte(row)..node.start_byte());
+        let mut to = leading(self.text, row);
+        let more = before.len_chars().saturating_sub(to.len());
+        to.extend(std::iter::repeat_n(' ', more));
+        to
+    }
+
+    /// The indentation what `node` holds counts its levels from: that of the line it starts on,
+    /// or the column of the arguments it is in when those have no parentheses.
+    fn place(&self, mut node: Node<'a>) -> String {
+        while let Some(parent) = node.parent() {
+            if !self.rules.blocks.contains(&node.kind()) {
+                if parent.start_position().row != node.start_position().row {
+                    break;
+                }
+                if bare(parent) && !hangs(node) {
+                    return self.column(parent);
+                }
+            }
+            node = parent;
+        }
+        self.to(node.start_position().row, 0)
+    }
+
+    fn closes(&self) -> bool {
+        starts(&self.rest, self.rules.closers)
+    }
+
+    /// Whether the code before the line ends with one of `words`.
+    fn ended(&self, words: &[&str]) -> bool {
+        words.iter().any(|w| {
+            let Some(from) = (self.last + 1).checked_sub(w.chars().count()) else {
+                return false;
+            };
+            // A word, not the end of a longer one, an atom or a field.
+            let longer = |c| word(c) || matches!(c, ':' | '.' | '@' | '&');
+            let longer = w.starts_with(word) && from > 0 && longer(self.text.char(from - 1));
+            self.text.slice(from..=self.last) == **w && !longer
+        })
+    }
+
+    /// A line of text with its own layout: moved in to `base` when short of it, and a new one
+    /// level with the text above, which starts after `row`.
+    fn loose(&self, base: String, row: usize) -> Indentation {
+        let line = self.text.char_to_line(self.at);
+        let own = leading(self.text, line).len();
+        let new = self.rest.is_empty() || self.at != self.text.line_to_char(line);
+        if !new && own >= base.len() {
+            return Indentation::Keep;
+        }
+        let above = leading(self.text, self.above);
+        Indentation::To(match self.above > row && above.len() > base.len() {
+            true => above,
+            false => base,
+        })
+    }
+}
+
+/// Whether `node` is the arguments of an Elixir call without parentheses.
+fn bare(node: Node) -> bool {
+    node.kind() == "arguments" && node.child(0).is_some_and(|n| n.kind() != "(")
+}
+
+/// Whether one of those arguments stays with its call's line and not in their column: keywords
+/// after others, and a last one with a closer of its own.
+fn hangs(node: Node) -> bool {
+    let clause = |n: Node| n.parent().is_some_and(|n| n.kind() == "stab_clause");
+    if node.next_sibling().is_some() || node.parent().is_some_and(clause) {
+        return false;
+    }
+    match node.kind() {
+        // Those after a `with`'s or `for`'s generator, or a `when` on its own line, don't.
+        "keywords" => {
+            node.prev_sibling().is_some()
+                && !node.parent().into_iter().flat_map(children).any(|n| {
+                    let operator = n.child(1).filter(|_| n.kind() == "binary_operator");
+                    operator.is_some_and(|o| match o.kind() {
+                        "<-" => true,
+                        "when" => o.start_position().row > n.start_position().row,
+                        _ => false,
+                    })
+                })
+        }
+        "list" | "map" | "tuple" | "bitstring" | "anonymous_function" | "dot" => true,
+        _ => elixir::quote(node).is_some(),
+    }
+}
+
+fn children<'a>(node: Node<'a>) -> impl Iterator<Item = Node<'a>> {
+    // A cursor, as finding a child by its index walks those before it.
+    let nodes: Vec<_> = node.children(&mut node.walk()).collect();
+    nodes.into_iter()
+}
+
+fn unfinished(node: Node) -> bool {
+    children(node).last().is_some_and(|n| n.is_missing())
+}
+
+/// `node`'s children before `end`, with an `ERROR`'s in its place.
+fn before<'a>(node: Node<'a>, end: usize, nodes: &mut Vec<Node<'a>>) {
+    for child in children(node).take_while(|n| n.start_byte() < end) {
+        match child.is_error() {
+            true => before(child, end, nodes),
+            false if child.is_missing() => {}
+            false => nodes.push(child),
+        }
+    }
 }
 
 impl Syntax {
@@ -170,78 +362,116 @@ impl Syntax {
         let Some(rules) = self.grammar.indent else {
             return Indentation::Unruled;
         };
-        let line = text.slice(at..).line(0).to_string();
-        let rest = line.trim_start();
-        let skipped = match rest.is_empty() {
+        let rest = text.slice(at..).line(0).to_string();
+        let shown = rest.trim_start().to_string();
+        let skipped = match shown.is_empty() {
             true => 0,
-            false => line.len() - rest.len(),
+            false => rest.len() - shown.len(),
         };
-        let start = text.char_to_byte(at) + skipped;
-        let root = self.tree.root_node();
-        let to = |line: usize, levels: isize| {
-            // A string's later lines start with its content, so its first stands for them.
-            let mut line = line;
-            while let Some(string) = {
-                let byte = text.line_to_byte(line);
-                std::iter::successors(root.descendant_for_byte_range(byte, byte), Node::parent)
-                    .find(|n| rules.strings.contains(&n.kind()) && n.start_byte() < byte)
-            } {
-                line = string.start_position().row;
-            }
-            let mut to = leading(text, line);
-            let unit = match indent.tabs {
-                true => "\t".into(),
-                false => " ".repeat(indent.width.get()),
-            };
-            match levels {
-                -1 if to.ends_with('\t') => _ = to.pop(),
-                -1 => {
-                    let spaces = to.len() - to.trim_end_matches(' ').len();
-                    to.truncate(to.len() - spaces.min(indent.width.get()));
-                }
-                _ => to.extend(std::iter::repeat_n(unit, levels.unsigned_abs())),
-            }
-            Indentation::To(to)
-        };
-        let Some(above) = last_shown(text, at) else {
+        let Some(last) = last_shown(text, at) else {
             return Indentation::To(String::new());
         };
-        // The last token before the line that isn't in a comment.
-        let mut last = above;
-        let token = loop {
-            let byte = text.char_to_byte(last);
+        let mut line = Line {
+            text,
+            rules,
+            indent,
+            root: self.tree.root_node(),
+            base: String::new(),
+            at,
+            start: text.char_to_byte(at) + skipped,
+            rest: shown,
+            above: text.char_to_line(last),
+            last,
+            token: self.tree.root_node(),
+        };
+        // The innermost region that holds both the line and the text before it.
+        let (byte, mut injections) = (text.char_to_byte(last), &self.injections);
+        while let Some((region, rules)) = injections.iter().find_map(|i| {
+            let held = |r: &tree_sitter::Range| {
+                let ends = line.start < r.end_byte || r.end_byte == text.len_bytes();
+                r.start_byte <= byte && ends
+            };
+            let rules = i.grammar.indent?;
+            i.ranges.iter().any(held).then_some((i, rules))
+        }) {
+            let host = line.root.descendant_for_byte_range(byte, byte);
+            let mut hosts = std::iter::successors(host, Node::parent);
+            if hosts.any(|n| heex::raw(n, byte, text).is_some()) {
+                break;
+            }
+            if let Some(string) = host.filter(|n| n.kind() == "quoted_content") {
+                line.base = line.place(string);
+            }
+            (line.root, line.rules, injections) =
+                (region.tree.root_node(), rules, &region.children);
+        }
+        line.skip_comments();
+        line.indentation()
+    }
+}
+
+impl<'a> Line<'a> {
+    /// Takes the text of the code after a comment line, unless that closes what the comment is in.
+    fn skip_comments(&mut self) {
+        let Some(comment) = self.rules.comment else {
+            return;
+        };
+        let node = (self.root).descendant_for_byte_range(self.start, self.start);
+        if !self.rest.starts_with(comment) || !node.is_some_and(|n| n.kind() == "comment") {
+            return;
+        }
+        let rows = self.text.byte_to_line(self.start) + 1..self.text.len_lines();
+        let mut lines = rows.map(|row| (row, self.text.line(row).to_string()));
+        let code =
+            lines.find(|(_, l)| !l.trim().is_empty() && !l.trim_start().starts_with(comment));
+        if let Some((row, code)) = code
+            && !starts(code.trim_start(), self.rules.closers)
+        {
+            self.start = self.text.line_to_byte(row) + code.len() - code.trim_start().len();
+            self.rest = code.trim_start().to_string();
+        }
+    }
+
+    fn indentation(mut self) -> Indentation {
+        let (text, root, rules, start) = (self.text, self.root, self.rules, self.start);
+        self.token = loop {
+            let byte = text.char_to_byte(self.last);
             let node = (root.descendant_for_byte_range(byte, byte + 1)).unwrap_or(root);
             let comment = std::iter::successors(Some(node), Node::parent)
                 .find(|n| n.kind().contains("comment"));
             let Some(comment) = comment else { break node };
             if comment.end_byte() > start {
-                return match rest.starts_with('*') {
-                    true => {
-                        let column = leading(text, comment.start_position().row);
-                        Indentation::To(column + " ")
-                    }
-                    false => to(text.char_to_line(above), 0),
-                };
+                return Indentation::To(match self.rest.starts_with('*') {
+                    true => leading(text, comment.start_position().row) + " ",
+                    false => self.to(self.above, 0),
+                });
             }
             let Some(before) = last_shown(text, text.byte_to_char(comment.start_byte())) else {
                 return Indentation::To(String::new());
             };
-            last = before;
+            self.last = before;
         };
+        if let Some(indentation) = rules.first.and_then(|first| first(&self)) {
+            return indentation;
+        }
         // Its container; `broken` when what ends before the line didn't parse.
-        let (mut container, mut broken) = (token, false);
+        let (mut container, mut broken) = (self.token, false);
         // Where the statement or item before the line starts.
-        let mut whole = (token.prev_sibling()).unwrap_or(token).start_position().row;
+        let mut whole = (self.token.prev_sibling())
+            .unwrap_or(self.token)
+            .start_position()
+            .row;
         while container.end_byte() <= start || container.child_count() == 0 {
-            let end = (container.child_count().checked_sub(1)).and_then(|i| container.child(i));
-            broken |= container.is_error() || end.is_some_and(|n| n.is_missing());
+            broken |= container.is_error() || unfinished(container);
             let row = container.start_position().row;
             match rules
                 .lists
                 .iter()
                 .find(|(kind, _)| *kind == container.kind())
             {
-                Some((_, after)) if rest.starts_with(after) => return to(row, 0),
+                Some((_, after)) if self.rest.starts_with(after) => {
+                    return Indentation::To(self.to(row, 0));
+                }
                 None if !broken && container.child_count() > 0 => whole = row,
                 _ => {}
             }
@@ -255,35 +485,38 @@ impl Syntax {
         if rules.strings.contains(&container.kind()) {
             return Indentation::Keep;
         }
-        let closes = starts(rest, rules.closers);
-        let ended = |words: &[&str]| {
-            words.iter().any(|w| {
-                let Some(from) = (last + 1).checked_sub(w.chars().count()) else {
-                    return false;
-                };
-                // A word, not the end of a longer one.
-                let word = |c: char| c.is_alphanumeric() || c == '_';
-                let longer = w.starts_with(word) && from > 0 && word(text.char(from - 1));
-                text.slice(from..=last) == **w && !longer
-            })
-        };
-        if ended(rules.openers) {
-            return to(text.char_to_line(last), isize::from(!closes));
+        Indentation::To(self.by_rules(container, broken, whole))
+    }
+
+    fn by_rules(&self, container: Node<'a>, broken: bool, whole: usize) -> String {
+        let (text, rules, rest) = (self.text, self.rules, self.rest.as_str());
+        let closes = self.closes();
+        // An arrow's body is closed by what holds the arrow.
+        if self.ended(rules.openers) && !(closes && self.ended(&["->"])) {
+            let row = text.char_to_line(self.last);
+            // A tree never parsed has no node there.
+            let place = match self.token.start_position().row == row {
+                true => self.place(self.token),
+                false => self.to(row, 0),
+            };
+            return self.moved(place, isize::from(!closes));
         }
-        let above = text.char_to_line(above);
         if broken || container.is_error() {
-            if ended(rules.awaits) {
-                return to(text.char_to_line(last), 1);
+            if self.ended(rules.awaits) {
+                return self.to(text.char_to_line(self.last), 1);
             }
-            let line = if ended(rules.ends) { whole } else { above };
-            return to(line, -isize::from(closes));
+            let line = if self.ended(rules.ends) {
+                whole
+            } else {
+                self.above
+            };
+            return self.to(line, -isize::from(closes));
         }
-        let row = container.start_position().row;
         if closes {
-            return to(row, 0);
+            return self.place(container);
         }
         if rules.flat.contains(&container.kind()) {
-            let line = text.line(above).to_string();
+            let line = text.line(self.above).to_string();
             let line = line.trim();
             let continues = |s: &str| starts(s, rules.continues) && !s.starts_with("..");
             if continues(rest) {
@@ -292,28 +525,45 @@ impl Syntax {
                     true => line.starts_with('.') || starts(line, rules.closers),
                     false => continues(line),
                 };
-                return to(above, isize::from(!chained));
+                return self.to(self.above, isize::from(!chained));
             }
-            if ended(rules.awaits) {
-                return to(above, 1);
+            if self.ended(rules.awaits) {
+                return self.to(self.above, 1);
             }
         }
-        let node = (container.first_child_for_byte(start))
-            .filter(|n| n.start_byte() == start)
-            .map_or("", |n| n.kind());
+        let node =
+            (container.first_child_for_byte(self.start)).filter(|n| n.start_byte() == self.start);
+        let kind = node.map_or("", |n| n.kind());
         let rule = (rules.table.iter())
-            .find(|r| matches(r.containers, container.kind()) && matches(r.nodes, node));
-        match rule.map_or((Anchor::Container, 1), |r| (r.anchor, r.levels)) {
-            (Anchor::Container, levels) => to(row, levels),
-            (Anchor::Receiver, levels) => {
+            .find(|r| matches(r.containers, container.kind()) && matches(r.nodes, kind));
+        let (anchor, levels) = rule.map_or((Anchor::Container, 1), |r| (r.anchor, r.levels));
+        match anchor {
+            Anchor::Container => self.moved(self.place(container), levels),
+            Anchor::Receiver => {
+                let row = container.start_position().row;
                 let end = container.child(0).map_or(row, |n| n.end_position().row);
                 if end == row {
-                    return to(row, levels);
+                    return self.to(row, levels);
                 }
                 let line = text.line(end).to_string();
                 let line = line.trim_start();
                 let own = line.starts_with('.') || starts(line, rules.closers);
-                to(if own { end } else { row }, 0)
+                self.to(if own { end } else { row }, 0)
+            }
+            Anchor::First
+                if container.kind() == "arguments"
+                    && (!bare(container)
+                        || node.is_some_and(|n| n.kind() == "keywords" && hangs(n))) =>
+            {
+                self.moved(self.place(container), 1)
+            }
+            Anchor::First => self.column(container.named_child(0).unwrap_or(container)),
+            Anchor::Chain => {
+                let operator = |n: Node<'a>| n.child(1).map(|n| n.kind());
+                let chain = std::iter::successors(Some(container), Node::parent).take_while(|n| {
+                    n.kind() == container.kind() && operator(*n) == operator(container)
+                });
+                self.moved(self.column(chain.last().unwrap_or(container)), levels)
             }
         }
     }
@@ -323,6 +573,7 @@ impl Syntax {
 mod tests {
     use crate::Msg;
     use crate::harness::Harness;
+    use crate::syntax::PARSE_CUT;
 
     /// A rustfmt-formatted file with every layout the rules name.
     const SAMPLE: &str = include_str!("../../fixtures/indent.rs");
@@ -346,6 +597,32 @@ mod tests {
         let mut h = Harness::new(&[("a.rs", text), ("settings.toml", settings)]);
         h.open("a.rs").keys("C-x C-r");
         h
+    }
+
+    /// Types `keys` where `‸` stands in `before`, in a file named `name`.
+    pub(super) fn typed(name: &str, before: &str, keys: &str) -> String {
+        let (start, end) = before.split_once('‸').expect("a place to type");
+        let mut h = Harness::new(&[(name, &format!("{start}{end}"))]);
+        h.open(name);
+        if !start.is_empty() {
+            h.keys(&format!("C-u {} C-f", start.chars().count()));
+        }
+        h.keys(keys).text()
+    }
+
+    /// Checks that `TAB` restores `sample`, a file named `name`, stripped of indentation, and
+    /// leaves it alone as it is.
+    pub(super) fn restores(name: &str, sample: &str) {
+        let lines = sample
+            .split_inclusive('\n')
+            .map(|l| l.trim_start_matches(' '));
+        let stripped: String = lines.collect();
+        assert!(stripped != sample, "stripped");
+        for text in [stripped.as_str(), sample] {
+            let mut h = Harness::new(&[(name, text)]);
+            h.open(name);
+            assert_eq!(tab_each_line(&mut h), sample);
+        }
     }
 
     /// The text once `TAB` ran on each line, top to bottom. A blank one has nothing to restore.
@@ -470,7 +747,7 @@ mod tests {
     #[test]
     fn a_large_file_indents_without_a_parse_on_the_core_thread() {
         let mut text = "fn f() {\n    x();\n}\n".repeat(4000);
-        assert!(text.len() > crate::syntax::PARSE_CUT);
+        assert!(text.len() > PARSE_CUT);
         text.insert_str(0, "fn a() {\nx();\n}\n");
         let mut h = visiting(&text, "");
         h.send(Msg::Tick).parse();
@@ -486,5 +763,22 @@ mod tests {
             h.text()
                 .starts_with("fn a() {\n    x();\n    if a {\n        \n}\n")
         );
+    }
+
+    #[test]
+    fn a_large_file_indents_before_its_first_parse() {
+        for (name, line, inner) in [
+            ("a.rs", "    if a {", "        "),
+            ("a.ex", "  if a do", "    "),
+            ("a.heex", "  <p>", "  "),
+        ] {
+            let text = format!("{line}\n{}", "x\n".repeat(PARSE_CUT));
+            let mut h = Harness::new(&[(name, &text)]);
+            h.open(name).keys("C-e RET");
+            assert!(
+                h.text().starts_with(&format!("{line}\n{inner}\n")),
+                "{name}"
+            );
+        }
     }
 }

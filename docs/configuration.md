@@ -61,8 +61,9 @@ indent_width = 8       # files in no language above
 indent_tabs = true     # keeps the bundled width
 ```
 
-`TAB` indents point's line, and `RET` and `C-j` the line they start in a file. Rust is laid out by its
-syntax; elsewhere `TAB` inserts to the next multiple of the width and `RET` copies the line above.
+`TAB` indents point's line, and `RET` and `C-j` the line they start in a file. Rust, Elixir
+and HEEx are laid out by their syntax; elsewhere `TAB` inserts to the next multiple of the width and
+`RET` copies the line above.
 
 ### Agents
 
