@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 use toml::Table;
 
 use crate::buffer::{Face, FaceRef};
+use crate::syntax::LANGUAGES;
 
 pub const BUNDLED: &str = include_str!("../settings.toml");
 
@@ -79,6 +80,12 @@ pub struct Settings {
     pub table_width: usize,
     /// Whether session buffers leave agent thoughts out.
     pub hide_thoughts: bool,
+    /// Columns per indent level, for languages with no value of their own.
+    pub indent_width: NonZeroUsize,
+    /// Whether to indent with tabs, for languages with no value of their own.
+    pub indent_tabs: bool,
+    /// What languages override, by a name of `syntax::LANGUAGES`.
+    pub languages: BTreeMap<String, Language>,
     /// The file's `theme`: which of `themes` is drawn.
     #[serde(rename = "theme")]
     pub theme_name: String,
@@ -101,6 +108,22 @@ pub enum LineNumbers {
     Absolute,
     /// Each line's distance from point's line, which keeps its own number.
     Relative,
+}
+
+/// One language's settings; what it leaves unset takes the top-level value.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Language {
+    pub indent_width: Option<NonZeroUsize>,
+    pub indent_tabs: Option<bool>,
+}
+
+/// How to indent a buffer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Indent {
+    /// Columns per level.
+    pub width: NonZeroUsize,
+    pub tabs: bool,
 }
 
 /// How to start an agent: its ACP adapter's command line and environment.
@@ -298,6 +321,12 @@ impl Settings {
                 "enabled_agents: {name:?} is not a registered agent"
             ));
         }
+        if let Some(name) = (settings.languages.keys()).find(|n| !LANGUAGES.contains(&n.as_str())) {
+            let known = LANGUAGES.join(", ");
+            return Err(format!(
+                "languages.{name}: unknown language, expected one of {known}"
+            ));
+        }
         let default = settings.themes.get("default").cloned().unwrap_or_default();
         for (name, theme) in &settings.themes {
             let mut merged = default.clone();
@@ -381,6 +410,7 @@ mod tests {
         assert_eq!(s.paste_fold_lines, 20);
         assert_eq!(s.table_width, 100);
         assert!(!s.hide_thoughts);
+        assert_eq!((s.indent_width.get(), s.indent_tabs), (4, false));
         let s = Settings::parse(Some("grep_workers = 8")).unwrap();
         assert_eq!(s.grep_workers.get(), 8);
         assert_eq!(
@@ -422,6 +452,52 @@ mod tests {
         );
         let error = Settings::parse(Some("hide_thoughts = \"yes\"")).unwrap_err();
         assert!(error.contains("hide_thoughts"), "{error}");
+    }
+
+    #[test]
+    fn every_language_has_a_bundled_indent_width() {
+        let s = Settings::default();
+        assert!(s.languages.keys().eq(LANGUAGES));
+        for (name, language) in &s.languages {
+            let width = if name == "rust" { 4 } else { 2 };
+            assert_eq!(language.indent_width.unwrap().get(), width, "{name}");
+            let spaces = ["elixir", "heex", "yaml"].contains(&name.as_str());
+            assert_eq!(language.indent_tabs, spaces.then_some(false), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_user_language_table_changes_single_keys() {
+        let s = Settings::parse(Some("[languages.rust]\nindent_tabs = true")).unwrap();
+        let rust = &s.languages["rust"];
+        assert_eq!(rust.indent_width.unwrap().get(), 4);
+        assert_eq!(rust.indent_tabs, Some(true));
+    }
+
+    #[test]
+    fn bad_indentation_names_its_key() {
+        for line in [
+            "indent_width = 0",
+            "indent_width = -2",
+            "indent_width = \"wide\"",
+            "indent_tabs = \"yes\"",
+            "indent_with = 2",
+        ] {
+            let key = line.split(' ').next().unwrap();
+            for user in [line.into(), format!("[languages.rust]\n{line}")] {
+                let err = Settings::parse(Some(&user)).unwrap_err();
+                assert!(err.contains(key), "{user:?}: {err}");
+                assert_eq!(
+                    err.contains("languages.rust"),
+                    user != line,
+                    "{user:?}: {err}"
+                );
+            }
+        }
+        let err = Settings::parse(Some("[languages.rsut]\nindent_width = 2")).unwrap_err();
+        assert!(err.starts_with("languages.rsut: unknown language"), "{err}");
+        let err = Settings::parse(Some("languages.rust = 2")).unwrap_err();
+        assert!(err.contains("languages.rust"), "{err}");
     }
 
     #[test]

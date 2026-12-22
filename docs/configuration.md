@@ -6,7 +6,7 @@ entry is reported in the echo line and `*Messages*`, and the rest still applies.
 
 | File | What it holds | Bundled defaults |
 | --- | --- | --- |
-| `settings.toml` | Fonts, display, notifications, agents, themes | [`crates/aiditor-core/settings.toml`](../crates/aiditor-core/settings.toml) |
+| `settings.toml` | Fonts, display, notifications, indentation, agents, themes | [`crates/aiditor-core/settings.toml`](../crates/aiditor-core/settings.toml) |
 | `keymap.toml` | Key bindings | [`keymap.toml`](../crates/aiditor-core/keymap.toml), then [`keymap-macos.toml`](../crates/aiditor-core/keymap-macos.toml) or [`keymap-linux.toml`](../crates/aiditor-core/keymap-linux.toml) |
 | `projects/<name>.toml` | One project each | None |
 
@@ -42,8 +42,26 @@ the default.
 | `grep_workers` | `1` | Files project grep searches at once, at least 1 |
 | `paste_fold_lines` | `20` | A paste into a session prompt longer than this many lines folds into a chip |
 | `table_width` | `100` | The widest a session draws a Markdown table, in chars; wider ones wrap their cells |
+| `indent_width` | `4` | Columns per indent level, at least 1, where the [language](#languages) sets none |
+| `indent_tabs` | `false` | Indent with tabs, where the [language](#languages) doesn't say |
 | `enabled_agents` | unset (all) | Agents offered in every project, by name; a project file's list replaces it |
 | `theme` | `"default"` | Which `[themes.<name>]` table to draw |
+
+### Languages
+
+A `[languages.<name>]` table overrides `indent_width` and `indent_tabs` for one language:
+`elixir`, `heex`, `javascript`, `markdown`, `rust`, `toml`, `tsx`, `typescript` or `yaml`. The
+bundled tables set a width of 4 for Rust and 2 for the others, and spaces for Elixir, HEEx and
+YAML. A key a bundled table sets wins over your top-level one, so change it in the language's table:
+
+```toml
+indent_width = 8       # files in no language above
+
+[languages.rust]
+indent_tabs = true     # keeps the bundled width
+```
+
+No command indents yet, so these have no visible effect until one does.
 
 ### Agents
 

@@ -36,6 +36,11 @@ table_width = 100
 # Agent thoughts aren't shown in session buffers; already shown ones stay on reload.
 hide_thoughts = false
 
+# Columns per indent level, and whether to indent with tabs, where [languages.<name>] below has no
+# value. A highlighted language's bundled width is there, so change it there.
+indent_width = 4
+indent_tabs = false
+
 # The agents offered in every project; unset offers all of them. A project file's list replaces it.
 # enabled_agents = ["claude"]
 
@@ -46,6 +51,30 @@ command = "claude-agent-acp"  # found on PATH; set a full path, or npx and args,
 default_mode = "auto"
 # The Claude Agent SDK leaves its to-do and task tools off; they are what sends ACP plans.
 env = { CLAUDE_CODE_ENABLE_TASKS = "1", CLAUDE_CODE_ENABLE_TODO_TOOLS = "1" }
+
+# indent_width and indent_tabs for one language; a user table changes single keys.
+[languages.rust]
+indent_width = 4
+[languages.javascript]
+indent_width = 2
+[languages.typescript]
+indent_width = 2
+[languages.tsx]
+indent_width = 2
+[languages.markdown]
+indent_width = 2
+[languages.toml]
+indent_width = 2
+# mix format only writes spaces, and YAML forbids tabs.
+[languages.elixir]
+indent_width = 2
+indent_tabs = false
+[languages.heex]
+indent_width = 2
+indent_tabs = false
+[languages.yaml]
+indent_width = 2
+indent_tabs = false
 
 # A theme holds ansi, faces and syntax, and lists only what it changes from themes.default.
 # The 16 ANSI colours terminals use: black, red, green, yellow, blue, magenta, cyan, white, then their bright forms.
