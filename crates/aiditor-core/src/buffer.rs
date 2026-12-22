@@ -326,6 +326,10 @@ pub struct FileState {
     pub(crate) language_version: Option<String>,
     pub(crate) version_asked: bool,
     pub(crate) version_request: u64,
+    /// What its `.editorconfig` files set.
+    pub(crate) editor_config: crate::settings::Language,
+    /// The `FileOp::EditorConfig` that last asked for it; 0 to ask.
+    pub(crate) editor_config_request: u64,
 }
 
 pub struct Buffer {

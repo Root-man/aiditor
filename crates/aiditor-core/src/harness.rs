@@ -37,6 +37,8 @@ pub struct Harness {
     pub checks: HashMap<PathBuf, Option<u64>>,
     /// Each file's answer to `FileOp::Head`; none is outside a repository.
     pub heads: HashMap<PathBuf, crate::Head>,
+    /// Each file's answer to `FileOp::EditorConfig`; none has nothing set.
+    pub editor_configs: HashMap<PathBuf, crate::settings::Language>,
     /// Each directory's answer to `FileOp::TerminalGit`; none is outside a repository.
     pub terminal_git: HashMap<PathBuf, crate::TerminalGit>,
     pub saves: std::collections::VecDeque<Result<u64, String>>,
@@ -88,6 +90,7 @@ impl Harness {
             directories: HashMap::new(),
             checks: HashMap::new(),
             heads: HashMap::new(),
+            editor_configs: HashMap::new(),
             terminal_git: HashMap::new(),
             saves: std::collections::VecDeque::new(),
             writes: Vec::new(),
@@ -383,6 +386,16 @@ impl Harness {
                                 .map(|path| (path.clone(), self.heads.get(path).cloned()))
                                 .collect(),
                         )),
+                        FileOp::EditorConfig { request, paths } => Some(Msg::EditorConfig {
+                            request: *request,
+                            files: (paths.iter())
+                                .map(|path| {
+                                    let set = self.editor_configs.get(path).cloned();
+                                    (path.clone(), set.unwrap_or_default())
+                                })
+                                .collect(),
+                            errors: Vec::new(),
+                        }),
                         FileOp::LanguageVersion {
                             buffer,
                             request,

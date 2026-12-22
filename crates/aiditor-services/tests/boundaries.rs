@@ -639,3 +639,22 @@ fn recovered_text_conflicts_with_a_changed_file_and_can_be_compared() {
     assert_eq!(d.core.current().name, "*Diff*");
     assert!(d.core.text().contains("-external\n+recovered\n"));
 }
+
+#[test]
+fn a_visited_file_indents_by_its_editor_config() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("src")).unwrap();
+    let path = dir.path().join("src/a.rs");
+    fs::write(&path, "fn f() {").unwrap();
+    let outer = "root = true\n[*]\nindent_size = 3";
+    fs::write(dir.path().join(".editorconfig"), outer).unwrap();
+    let broken = dir.path().join("src/.editorconfig");
+    fs::write(&broken, "nonsense").unwrap();
+    let mut d = Driver::default();
+    d.call("find-file", &[path.to_str().unwrap()]);
+    d.keys("C-e RET x");
+    assert_eq!(d.core.text(), "fn f() {\n   x");
+    d.call("switch-to-buffer", &["*Messages*"]);
+    let note = format!("{}: invalid line\n", broken.display());
+    assert!(d.core.text().contains(&note), "{}", d.core.text());
+}

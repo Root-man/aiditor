@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Write};
+use std::num::NonZeroUsize;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -9,7 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use aiditor_core::buffer::{encode, hash, hunks, prepare_preview, revert, unified_diff};
+use aiditor_core::settings::{Language, MAX_INDENT_WIDTH};
 use aiditor_core::{FileEntry, FileOp, Msg};
+use ec4rs::property::{IndentSize, IndentStyle, TabWidth};
+use ec4rs::{ConfigParser, Properties, PropertiesSource};
+use grep_matcher::Matcher;
+use grep_regex::RegexMatcher;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use ignore::{DirEntry, WalkBuilder};
 
@@ -201,6 +207,20 @@ pub fn run(op: FileOp) -> Msg {
             request,
             result: snapshot(&root, &dir),
         },
+        FileOp::EditorConfig { request, paths } => {
+            let mut errors = Vec::new();
+            let files = (paths.into_iter())
+                .map(|path| {
+                    let set = editor_config(&path, &mut errors);
+                    (path, set)
+                })
+                .collect();
+            Msg::EditorConfig {
+                request,
+                files,
+                errors,
+            }
+        }
         FileOp::LanguageVersion {
             buffer,
             request,
@@ -257,6 +277,197 @@ pub fn language_version(path: &Path, language: &str) -> Option<String> {
             aiditor_core::language_version::parse(&candidate, language, &text)
         })
         .filter(|version| !version.is_empty())
+}
+
+/// What the `.editorconfig` files above `path` set for its indentation. Why any was skipped goes
+/// to `errors`, once each.
+fn editor_config(path: &Path, errors: &mut Vec<String>) -> Language {
+    let mut skip = |err: String| {
+        if !errors.contains(&err) {
+            errors.push(err);
+        }
+    };
+    let mut nearest_first = Vec::new();
+    // Not `ec4rs::ConfigFiles`: it skips a file it can't open silently, and blocks on a FIFO.
+    for dir in path.ancestors().skip(1) {
+        let file = dir.join(".editorconfig");
+        let bytes = match read(&file) {
+            Ok(Some((bytes, _))) => bytes,
+            Ok(None) => continue,
+            Err(err) => {
+                skip(format!("{}: {err}", file.display()));
+                continue;
+            }
+        };
+        let relative = path.strip_prefix(dir).unwrap_or(path);
+        let text = resolve_headers(&String::from_utf8_lossy(&bytes), relative);
+        let mut parser = match ConfigParser::new(text.as_bytes()) {
+            Ok(parser) => parser,
+            Err(err) => {
+                skip(format!("{}: {err}", file.display()));
+                continue;
+            }
+        };
+        let mut found = Properties::new();
+        match parser.apply_to(&mut found, "match") {
+            Ok(()) => nearest_first.push(found),
+            Err(err) => skip(format!("{}:{}: {err}", file.display(), parser.line_no())),
+        }
+        if parser.is_root {
+            break;
+        }
+    }
+    let mut found = Properties::new();
+    for properties in nearest_first.iter().rev() {
+        _ = properties.apply_to(&mut found, path);
+    }
+    let width = |n| NonZeroUsize::new(n).filter(|n| n.get() <= MAX_INDENT_WIDTH);
+    let tab_width = || match found.get() {
+        Ok(TabWidth::Value(n)) => width(n),
+        Err(_) => None,
+    };
+    let indent_tabs = found
+        .get()
+        .ok()
+        .map(|style: IndentStyle| style == IndentStyle::Tabs);
+    // Not `use_fallbacks`: it takes `tab_width` as the size of spaces too.
+    let indent_width = match found.get() {
+        Ok(IndentSize::Value(n)) => width(n),
+        Ok(IndentSize::UseTabWidth) => tab_width(),
+        Err(raw) if raw.into_str().eq_ignore_ascii_case("unset") => {
+            tab_width().filter(|_| indent_tabs == Some(true))
+        }
+        Err(_) => None,
+    };
+    Language {
+        indent_width,
+        indent_tabs,
+    }
+}
+
+/// `text` with each section header turned into `[match]` or `[other]`, by whether it matches
+/// `relative`: `ec4rs` 1.2.0 misses common ones, such as `[src/*/a.rs]` and `[{a*,b*}.rs]`.
+fn resolve_headers(text: &str, relative: &Path) -> String {
+    let path = format!("/{}", relative.display());
+    let mut resolved = String::with_capacity(text.len());
+    for line in text.trim_start_matches('\u{feff}').split_inclusive('\n') {
+        let header = (line.trim().strip_prefix('['))
+            .and_then(|l| l.rsplit_once(']'))
+            .filter(|(glob, rest)| {
+                !glob.is_empty() && (rest.is_empty() || rest.trim_start().starts_with(['#', ';']))
+            });
+        match header {
+            Some((glob, _)) if glob_matches(glob, &path) => resolved.push_str("[match]\n"),
+            Some(_) => resolved.push_str("[other]\n"),
+            None => resolved.push_str(line),
+        }
+    }
+    resolved
+}
+
+/// Whether an EditorConfig section's `glob` matches `path`, which starts with `/` at the
+/// directory of the `.editorconfig`.
+// shortcut: a backslash doesn't escape inside `[]`, nor a brace inside `{}`; skip escaped chars in both scans if a project needs it.
+fn glob_matches(glob: &str, path: &str) -> bool {
+    // The length the EditorConfig spec asks for; it bounds the work a hostile file can cause.
+    if glob.len() > 1024 {
+        return false;
+    }
+    let glob: Vec<char> = match glob.contains('/') {
+        true => format!("/{}", glob.trim_start_matches('/')),
+        false => format!("/**/{glob}"),
+    }
+    .chars()
+    .collect();
+    // By code, as not every char may follow a backslash.
+    let literal = |c: char| format!("\\x{{{:x}}}", u32::from(c));
+    let mut regex = String::from(r"(?s)\A");
+    // For each open brace, whether it holds alternatives.
+    let mut braces = Vec::new();
+    let mut at = 0;
+    while let Some(&c) = glob.get(at) {
+        let rest = &glob[at + 1..];
+        at += 1;
+        match c {
+            '/' if rest.starts_with(&['*', '*', '/']) => {
+                regex.push_str("/(?:.*/)?");
+                at += 3;
+            }
+            '*' if rest.starts_with(&['*']) => {
+                regex.push_str(".*");
+                at += 1;
+            }
+            '*' => regex.push_str("[^/]*"),
+            '?' => regex.push_str("[^/]"),
+            '\\' if !rest.is_empty() => {
+                regex.push_str(&literal(rest[0]));
+                at += 1;
+            }
+            '[' => {
+                let end = rest.iter().position(|c| matches!(c, ']' | '/'));
+                let class = end.filter(|&end| rest[end] == ']').map(|end| &rest[..end]);
+                let (negated, chars) = match class {
+                    Some(['!', chars @ ..]) => (true, chars),
+                    Some(chars) => (false, chars),
+                    None => (false, &[][..]),
+                };
+                if chars.is_empty() {
+                    regex.push_str(&literal(c));
+                    continue;
+                }
+                regex.push_str(if negated { "[^/" } else { "[" });
+                for (i, &c) in chars.iter().enumerate() {
+                    match c == '-' && i > 0 && i + 1 < chars.len() {
+                        true => regex.push('-'),
+                        false => regex.push_str(&literal(c)),
+                    }
+                }
+                regex.push(']');
+                at += class.map_or(0, <[char]>::len) + 1;
+            }
+            '{' => {
+                let (mut depth, mut comma, mut end) = (0, false, None);
+                for (i, c) in rest.iter().enumerate() {
+                    match c {
+                        '{' => depth += 1,
+                        '}' if depth == 0 => {
+                            end = Some(i);
+                            break;
+                        }
+                        '}' => depth -= 1,
+                        ',' if depth == 0 => comma = true,
+                        _ => {}
+                    }
+                }
+                let range = end.and_then(|end| {
+                    let range: String = rest[..end].iter().collect();
+                    let (a, b) = range.split_once("..")?;
+                    Some((end, a.parse::<i32>().ok()?, b.parse::<i32>().ok()?))
+                });
+                if let Some((end, a, b)) = range {
+                    // shortcut: only a range's first 1000 numbers match; compare the number if one is longer.
+                    let numbers: Vec<_> = (a.min(b)..=a.max(b))
+                        .take(1000)
+                        .map(|n| n.to_string())
+                        .collect();
+                    regex.push_str(&format!("(?:{})", numbers.join("|")));
+                    at += end + 1;
+                } else {
+                    braces.push(comma && end.is_some());
+                    regex.push_str(&match comma && end.is_some() {
+                        true => "(?:".into(),
+                        false => literal(c),
+                    });
+                }
+            }
+            ',' if braces.last() == Some(&true) => regex.push('|'),
+            '}' if braces.pop() == Some(true) => regex.push(')'),
+            '/' => regex.push('/'),
+            _ => regex.push_str(&literal(c)),
+        }
+    }
+    regex.push_str(r"\z");
+    RegexMatcher::new(&regex).is_ok_and(|r| r.is_match(path.as_bytes()).unwrap_or(false))
 }
 
 /// The ad-hoc project root for `file`: the nearest directory above it holding `.git`, else its
@@ -683,6 +894,201 @@ mod tests {
         assert_eq!(version(), None);
         std::fs::remove_file(src.join(".tool-versions")).unwrap();
         assert_eq!(version().as_deref(), Some("1.97.0"));
+    }
+
+    #[test]
+    fn editor_config_sets_a_file_s_indentation() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        let path = dir.path().join("src/a.rs");
+        // `root` keeps the machine's own files above the temporary directory out.
+        let set = |outer: &str, inner: &str| {
+            fs::write(
+                dir.path().join(".editorconfig"),
+                format!("root = true\n{outer}"),
+            )
+            .unwrap();
+            fs::write(dir.path().join("src/.editorconfig"), inner).unwrap();
+            let mut errors = Vec::new();
+            let set = editor_config(&path, &mut errors);
+            assert_eq!(errors, [""; 0]);
+            (set.indent_width.map(NonZeroUsize::get), set.indent_tabs)
+        };
+        let tabs8 = "[*]\nindent_style = tab\nindent_size = 8";
+        for (outer, inner, expected) in [
+            (tabs8, "", (Some(8), Some(true))),
+            // The nearest file wins, per property.
+            (tabs8, "[*]\nindent_size = 3", (Some(3), Some(true))),
+            (tabs8, "root = true\n[*]\nindent_size = 3", (Some(3), None)),
+            // The last matching section wins; paths are relative to the file's directory.
+            (
+                "[*]\nindent_size = 8\n[src/*.{js,rs}]\nindent_size = 3\n[*.py]\nindent_size = 5",
+                "",
+                (Some(3), None),
+            ),
+            (
+                "[*.rs]\nindent_size = 3\n[*]\nindent_size = 8",
+                "",
+                (Some(8), None),
+            ),
+            ("[*.py]\nindent_size = 3", "", (None, None)),
+            // `tab` and the tab width.
+            ("[*]\nindent_size = tab\ntab_width = 8", "", (Some(8), None)),
+            ("[*]\nindent_size = tab", "", (None, None)),
+            ("[*]\ntab_width = 8", "", (None, None)),
+            (
+                "[*]\nindent_style = space\ntab_width = 8",
+                "",
+                (None, Some(false)),
+            ),
+            (
+                "[*]\nindent_style = tab\ntab_width = 8",
+                "",
+                (Some(8), Some(true)),
+            ),
+            (
+                "[*]\nindent_style = tab\nindent_size = 2\ntab_width = 8",
+                "",
+                (Some(2), Some(true)),
+            ),
+            (
+                tabs8,
+                "[*]\nindent_size = unset\nindent_style = unset",
+                (None, None),
+            ),
+            (
+                tabs8,
+                "[*]\nindent_size = unset\ntab_width = 6",
+                (Some(6), Some(true)),
+            ),
+            ("[*] ; a # b\nindent_size = 3", "", (Some(3), None)),
+            ("", "\u{feff}[*]\r\nindent_size = 3\r\n", (Some(3), None)),
+            // Bad values, which hide an outer one as `unset` does.
+            (tabs8, "[*]\nindent_size = 17", (None, Some(true))),
+            ("[*]\nindent_size = 0", "", (None, None)),
+            (
+                "[*]\nindent_style = tab\nindent_size = wide\ntab_width = 8",
+                "",
+                (None, Some(true)),
+            ),
+            ("[*]\nindent_size = -2", "", (None, None)),
+            ("[*]\nindent_size = 16", "", (Some(16), None)),
+            ("[*]\nindent_size = 17", "", (None, None)),
+            ("[*]\nindent_size = 99999999999999999999", "", (None, None)),
+            (
+                "[*]\nindent_size = wide\nindent_style = both",
+                "",
+                (None, None),
+            ),
+            (
+                "[*]\nindent_size = tab\ntab_width = 1000000",
+                "",
+                (None, None),
+            ),
+        ] {
+            assert_eq!(set(outer, inner), expected, "{outer:?} {inner:?}");
+        }
+    }
+
+    #[test]
+    fn editor_config_sections_match_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        for (glob, path, matches) in [
+            ("apps/*/lib/*.rs", "apps/web/lib/a.rs", true),
+            ("*/a.rs", "src/a.rs", true),
+            ("*/a.rs", "x/src/a.rs", false),
+            ("src/*/a.rs", "src/a.rs", false),
+            ("sr?/*.rs", "src/a.rs", true),
+            ("[!ab]/*.rs", "c/a.rs", true),
+            ("v{1..3}/*.rs", "v2/a.rs", true),
+            ("v{1..3}/*.rs", "v4/a.rs", false),
+            ("{src/*,lib}/*.rs", "src/x/a.rs", true),
+            ("{src/*,lib}/*.rs", "lib/x/a.rs", false),
+            ("src/**/a.rs", "src/a.rs", true),
+            ("src/**/a.rs", "src/x/y/a.rs", true),
+            ("src/**.rs", "src/x/y/a.rs", true),
+            ("/a.rs", "a.rs", true),
+            ("/a.rs", "src/a.rs", false),
+            ("/src/*.rs", "src/a.rs", true),
+            ("src/*.rs", "x/src/a.rs", false),
+            ("*/**", "src/x/a.rs", true),
+            ("*/**", "a.rs", false),
+            ("apps/*/**.ex", "apps/web/lib/a.ex", true),
+            ("crates/*/**.rs", "crates/core/src/a.rs", true),
+            ("app*/**", "apps/web/a.ex", true),
+            ("**/test/**/*.ex", "test/a.ex", true),
+            ("{test*,spec*}.rs", "test_a.rs", true),
+            ("{test*,spec*}.rs", "src/spec_a.rs", true),
+            ("{a*,src}/*.rs", "src/a.rs", true),
+            ("*.{js,{t,j}sx}", "a.tsx", true),
+            ("{a.rs}", "a.rs", false),
+            ("{a.rs}", "{a.rs}", true),
+            ("{a.rs", "{a.rs", true),
+            ("a}.rs", "a}.rs", true),
+            ("[a-c].rs", "b.rs", true),
+            ("[!a].rs", "a.rs", false),
+            ("[!a].rs", "src/a.rs", false),
+            ("[a-].rs", "-.rs", true),
+            ("[a.rs", "[a.rs", true),
+            (r"\*.rs", "a.rs", false),
+            (r"\*.rs", "*.rs", true),
+            ("a.rs", "a_rs", false),
+            ("a+<b>.rs", "a+<b>.rs", true),
+            ("[z-a].rs", "b.rs", false),
+            ("файл*.rs", "src/файл1.rs", true),
+        ] {
+            let text = format!("root = true\n[{glob}] # a/b\nindent_size = 3");
+            fs::write(dir.path().join(".editorconfig"), text).unwrap();
+            let set = editor_config(&dir.path().join(path), &mut Vec::new());
+            assert_eq!(set.indent_width.is_some(), matches, "{glob} {path}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_editor_config_is_noted_once_and_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("src")).unwrap();
+        let outer = "root = true\n[*]\nindent_size = 8";
+        fs::write(dir.path().join(".editorconfig"), outer).unwrap();
+        let inner = dir.path().join("src/.editorconfig");
+        let answer = || {
+            let paths = vec![dir.path().join("src/a.rs"), dir.path().join("src/b.rs")];
+            let op = FileOp::EditorConfig { request: 7, paths };
+            let Msg::EditorConfig {
+                request,
+                files,
+                errors,
+            } = run(op)
+            else {
+                panic!("no answer")
+            };
+            assert_eq!(request, 7);
+            for (path, set) in files {
+                assert_eq!(set.indent_width, NonZeroUsize::new(8), "{path:?}");
+            }
+            errors
+        };
+        // A comment in another encoding harms nothing.
+        fs::write(&inner, b"# \xff").unwrap();
+        assert_eq!(answer(), [""; 0]);
+        for (bytes, reason) in [
+            (&b"[*]\nindent_size = 2\nnonsense"[..], ":3: invalid line"),
+            (b"nonsense", ": invalid line"),
+        ] {
+            fs::write(&inner, bytes).unwrap();
+            let errors = answer();
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            let start = format!("{}{reason}", inner.display());
+            assert!(errors[0].starts_with(&start), "{errors:?}");
+        }
+        fs::remove_file(&inner).unwrap();
+        assert!(
+            (Command::new("mkfifo").arg(&inner).status())
+                .unwrap()
+                .success()
+        );
+        let refused = format!("{}: not a regular file", inner.display());
+        assert_eq!(answer(), [refused]);
     }
 
     use std::os::unix::fs::PermissionsExt;
