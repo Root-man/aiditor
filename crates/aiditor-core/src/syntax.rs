@@ -22,7 +22,21 @@ struct Grammar {
     locals: Option<Query>,
 }
 
-/// The language a file extension or a fence's full name or extension names, and its grammar.
+/// The languages `language` knows, in lower case, sorted: the names of `[languages.<name>]` tables.
+pub(crate) const LANGUAGES: [&str; 9] = [
+    "elixir",
+    "heex",
+    "javascript",
+    "markdown",
+    "rust",
+    "toml",
+    "tsx",
+    "typescript",
+    "yaml",
+];
+
+/// The language a file extension or a fence's full name or extension names, and its grammar. A
+/// new one goes in `LANGUAGES` too.
 fn language(name: &str) -> Option<(&'static str, &'static Grammar)> {
     Some(match name {
         "javascript" | "js" | "mjs" | "cjs" | "jsx" => ("JavaScript", &JAVASCRIPT),
@@ -754,7 +768,11 @@ mod tests {
             "rs", "ex", "exs", "heex", "yml", "yaml", "md", "markdown", "toml",
         ]) {
             let path = format!("a.{ext}");
-            assert!(Syntax::for_file(Path::new(&path), &rope).is_some(), "{ext}");
+            let name = Syntax::for_file(Path::new(&path), &rope).expect(ext).name;
+            assert!(LANGUAGES.contains(&name.to_lowercase().as_str()), "{name}");
+        }
+        for name in LANGUAGES {
+            assert_eq!(language(name).unwrap().0.to_lowercase(), name);
         }
         for file in ["a.html.heex.eex", "a.ex.eex", "a.js.eex"] {
             assert!(Syntax::for_file(Path::new(file), &rope).is_some(), "{file}");

@@ -77,7 +77,7 @@ use keymap::{Binding, Keymap};
 use kill_ring::KillRing;
 use minibuffer::Prompts;
 use project::{Entry, Loaded, Project, ProjectId, WriteIntent};
-use settings::Settings;
+use settings::{Indent, Settings};
 use timer::{TimerId, Timers};
 use view::{ViewId, ViewKind};
 use window::{Window, WindowId};
@@ -1650,6 +1650,16 @@ impl Core {
 
     pub fn settings(&self) -> &Settings {
         &self.settings
+    }
+
+    /// How to indent `buffer`: each value its language's, else the top-level one.
+    pub fn indent(&self, buffer: &Buffer) -> Indent {
+        let settings = &self.settings;
+        let language = settings.languages.get(&buffer.language().to_lowercase());
+        Indent {
+            width: (language.and_then(|l| l.indent_width)).unwrap_or(settings.indent_width),
+            tabs: (language.and_then(|l| l.indent_tabs)).unwrap_or(settings.indent_tabs),
+        }
     }
 
     pub fn projects(&self) -> Vec<&Project> {

@@ -265,7 +265,7 @@ Copy Emacs's model, not just its key chords: named interactive commands, layered
     1. the project file's `[settings]` ([#194](https://github.com/Root-man/aiditor/issues/194));
     2. the language's formatter config: `tab_spaces` and `hard_tabs` from the nearest `rustfmt.toml` or `.rustfmt.toml` for Rust, `tabWidth` and `useTabs` from the nearest Prettier config for JavaScript, TypeScript, YAML and Markdown;
     3. `.editorconfig`: `indent_style`, `indent_size` and `tab_width`, read with `ec4rs`; its other properties are ignored;
-    4. `settings.toml`, the user's merged over the bundled one.
+    4. `settings.toml`, the user's merged over the bundled one (built in [#558](https://github.com/Root-man/aiditor/issues/558): tables are named by the language in lower case, the bundled ones win over a user's top-level value, and `Core::indent` answers for a buffer from the settings in effect, so the layers above go there).
 
     Formatter config beats `.editorconfig` because Prettier itself orders them so. Elixir and HEEx have nothing to read: `.formatter.exs` has no indentation option, and `mix format` always uses 2 spaces. Prettier config is read from `package.json`, `.prettierrc.json`, `.prettierrc.toml` and a JSON `.prettierrc`; the YAML, JSON5 and JavaScript forms, `overrides`, rustfmt's global config, Biome and Taplo are left out until a project needs them. The file service reads these files when a file is visited and on `C-x C-r`; one that can't be read is noted in `*Messages*` and skipped.
 - **Formatters** run as a command, configured per language in TOML (`mix format`, `rustfmt`, prettier), with the project's process environment. They do not run on save in the MVP.

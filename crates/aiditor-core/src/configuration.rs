@@ -111,6 +111,42 @@ mod tests {
     }
 
     #[test]
+    fn reload_applies_indentation_to_open_buffers() {
+        let mut h = Harness::new(&[("a.rs", ""), ("a.yml", ""), ("a.txt", "")]);
+        h.open("a.rs").open("a.yml").open("a.txt");
+        let indents = |h: &Harness| {
+            ["a.rs", "a.yml", "a.txt"].map(|name| {
+                let (_, buffer) = (h.core.buffers.recent())
+                    .find(|(_, b)| b.name == name)
+                    .unwrap();
+                let indent = h.core.indent(buffer);
+                (indent.width.get(), indent.tabs)
+            })
+        };
+        assert_eq!(indents(&h), [(4, false), (2, false), (4, false)]);
+        for (settings, expected) in [
+            // The bundled language tables win over the user's top level, key by key.
+            (
+                "indent_width = 3\nindent_tabs = true",
+                [(4, true), (2, false), (3, true)],
+            ),
+            (
+                "indent_width = 8\n[languages.rust]\nindent_width = 5",
+                [(5, false), (2, false), (8, false)],
+            ),
+            // A rejected file keeps the last values.
+            (
+                "[languages.rust]\nindent_width = 0",
+                [(5, false), (2, false), (8, false)],
+            ),
+        ] {
+            h.read_reply("settings.toml", Some(settings.as_ref()));
+            h.keys("C-x C-r");
+            assert_eq!(indents(&h), expected, "{settings}");
+        }
+    }
+
+    #[test]
     fn reload_reports_read_parse_binding_and_project_errors() {
         let mut read = bundle(18);
         read.settings = Err("unavailable".into());
